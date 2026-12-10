@@ -8,7 +8,8 @@ import { createServer } from '#/server.js'
 // createServer loads the TLS context used by MongoDB before the worker starts.
 const server = await createServer()
 
-startWorker()
+// The worker polls until the process exits, so it must not be awaited.
+void startWorker()
 
 await startServer(server)
 
