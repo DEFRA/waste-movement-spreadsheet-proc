@@ -76,8 +76,10 @@ export const startWorker = async ({
   const queueUrl = config.get('aws.sqsQueueUrl')
   const sqsClient = constructSqsClient()
 
-  while (shouldContinue()) {
-    await poll({ sqsClient, queueUrl })
-    await pause(1000)
+  // Sequential poll. The next receive waits until this one finishes.
+  // prettier-ignore
+  while (shouldContinue()) { // NOSONAR
+    await poll({ sqsClient, queueUrl }) // NOSONAR
+    await pause(1000) // NOSONAR
   }
 }
