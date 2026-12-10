@@ -1,18 +1,13 @@
 # waste-movement-spreadsheet-proc
 
-Core delivery platform Node.js Backend Template.
+Hapi API and SQS worker in one process. The worker long-polls the spreadsheet jobs queue, logs the message body, and deletes the message. It does not parse a spreadsheet yet.
 
-- [Requirements](#requirements)
-  - [Node.js](#nodejs)
-- [Local development](#local-development)
-  - [Setup](#setup)
-  - [Development](#development)
-  - [Testing](#testing)
-  - [Production](#production)
-  - [Npm scripts](#npm-scripts)
-  - [Update dependencies](#update-dependencies)
-  - [Formatting](#formatting)
-    - [Windows prettier issue](#windows-prettier-issue)
+- [Prerequisites](#prerequisites)
+- [Run it locally](#run-it-locally)
+  - [Check it](#check-it)
+  - [Put a message on the queue](#put-a-message-on-the-queue)
+  - [Run the process on the host](#run-the-process-on-the-host)
+- [Tests and production mode](#tests-and-production-mode)
 - [API endpoints](#api-endpoints)
 - [Development helpers](#development-helpers)
   - [MongoDB Locks](#mongodb-locks)
@@ -26,99 +21,80 @@ Core delivery platform Node.js Backend Template.
 - [Licence](#licence)
   - [About the licence](#about-the-licence)
 
-## Requirements
+## Prerequisites
 
-### Node.js
+- [Node.js](http://nodejs.org/) from [.nvmrc](./.nvmrc) (`nvm use`)
+- [Docker](https://www.docker.com/)
+- The AWS CLI, only if you want to put a message on the local queue
 
-Please install [Node.js](http://nodejs.org/) `>= v24` and [npm](https://nodejs.org/) `>= v11`. You will find it
-easier to use the Node Version Manager [nvm](https://github.com/creationix/nvm)
+## Run it locally
 
-To use the correct version of Node.js for this application, via nvm:
+Run the service with Floci and MongoDB in Docker. From the repo root:
 
 ```bash
-cd waste-movement-spreadsheet-proc
 nvm use
+npm ci
+npm run start:docker
 ```
 
-## Local development
+The app container mounts `./src` and reloads when those files change. It listens on port 3001 and polls `http://floci:4566/000000000000/spreadsheet-jobs`. Compose sets `WASTE_CLIENT_AUTH_LOCAL=local-dev-key`. Floci creates that queue and the `spreadsheet-jobs` bucket from [compose/floci/start.d/10-setup-resources.sh](./compose/floci/start.d/10-setup-resources.sh), and Compose waits until both exist and Mongo accepts connections before starting this container.
 
-### Setup
+Optional git hooks: `npm run setup:husky`.
 
-Install application dependencies:
+Stop everything with `npm run stop:docker`. Follow the service logs with `docker compose logs -f waste-movement-spreadsheet-proc`.
+
+### Check it
+
+The log line `Worker started. Polling for jobs...` means the worker is polling.
 
 ```bash
-npm install
+curl http://localhost:3001/health
+curl -H 'x-auth-token: local-dev-key' http://localhost:3001/auth-check
 ```
 
-### Git hooks
+`/health` returns `{ "message": "success" }` with no token. `/auth-check` returns the same body for that key, and `403` with `no valid auth token` when the header is missing or wrong. Any environment variable whose name starts with `WASTE_CLIENT_AUTH_` is an accepted key.
 
-Install git hooks (optional)
+### Put a message on the queue
+
+Floci is published on the host at port 4566. Send from the host to that URL; it is the same queue the container polls.
 
 ```bash
-npm run git:hooks
+AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_DEFAULT_REGION=eu-west-2 \
+  aws sqs send-message \
+  --endpoint-url http://127.0.0.1:4566 \
+  --queue-url http://127.0.0.1:4566/000000000000/spreadsheet-jobs \
+  --message-body '{"smoke":true}'
 ```
 
-### Development
+The service log should show `Received queue message: {"smoke":true}` and then `Message deleted from queue`. The worker does not parse the body.
 
-To run the application in `development` mode run:
+### Run the process on the host
+
+Use this when you want the Node process on the host. Start Floci and MongoDB, then the watcher:
 
 ```bash
+cp .env.example .env
+docker compose up floci mongodb -d
 npm run dev
 ```
 
-### Testing
+`.env` is gitignored. `.env.example` holds the same local key and dummy AWS credentials. `npm run dev` loads `.env` when it exists. The convict defaults match this layout: MongoDB at `mongodb://127.0.0.1:27017/`, and the queue at `http://127.0.0.1:4566/000000000000/spreadsheet-jobs`.
 
-To test the application run:
-
-```bash
-npm run test
-```
-
-### Production
-
-To mimic the application running in `production` mode locally run:
+## Tests and production mode
 
 ```bash
+npm test
 npm start
 ```
 
-### Npm scripts
-
-All available Npm scripts can be seen in [package.json](./package.json).
-To view them in your command line run:
-
-```bash
-npm run
-```
-
-### Update dependencies
-
-To update dependencies use [npm-check-updates](https://github.com/raineorshine/npm-check-updates):
-
-> The following script is a good start. Check out all the options on
-> the [npm-check-updates](https://github.com/raineorshine/npm-check-updates)
-
-```bash
-ncu --interactive --format group
-```
-
-### Formatting
-
-#### Windows prettier issue
-
-If you are having issues with formatting of line breaks on Windows update your global git config by running:
-
-```bash
-git config --global core.autocrlf false
-```
+`npm test` runs Vitest in UTC with coverage. `npm start` runs the production entrypoint and still loads `.env` when it exists. Other scripts are in [package.json](./package.json).
 
 ## API endpoints
 
-| Endpoint             | Description                    |
-| :------------------- | :----------------------------- |
-| `GET: /health`       | Health                         |
-| `GET: /example    `  | Example API (remove as needed) |
-| `GET: /example/<id>` | Example API (remove as needed) |
+| Endpoint          | Description                                                                              |
+| :---------------- | :--------------------------------------------------------------------------------------- |
+| `GET /health`     | Health check. Unauthenticated so CDP health checks succeed.                              |
+| `GET /auth-check` | Returns `{ message: 'success' }` when `x-auth-token` or `Authorization: Basic` is valid. |
 
 ## Development helpers
 
@@ -193,20 +169,17 @@ docker run -e PORT=3001 -p 3001:3001 waste-movement-spreadsheet-proc
 
 ### Docker Compose
 
-A local environment with:
+[compose.yml](./compose.yml) runs Floci, Redis, MongoDB, and this service. Day-to-day local running is in [Run it locally](#run-it-locally).
 
-- Floci for AWS services (S3, SQS, SNS etc)
-- Redis
-- MongoDB
-- This service.
-- A commented out frontend example.
-
-```bash
-docker compose up --build -d
-```
-
-Mock AWS resources can be created when Floci starts up by editing the scripts in `./compose/floci/start.d/`.
-MongoDB records can also be created when Mongo starts by editing the scripts in `./compose/mongo/`.
+| Variable                               | Purpose                                                                                                      |
+| :------------------------------------- | :----------------------------------------------------------------------------------------------------------- |
+| `ENVIRONMENT`                          | CDP environment. `local` outside CDP.                                                                        |
+| `MONGO_URI`, `MONGO_DATABASE`          | Tenant MongoDB. Host default is `mongodb://127.0.0.1:27017/` and database `waste-movement-spreadsheet-proc`. |
+| `SPREADSHEET_PROCESSOR_JOBS_SQS_QUEUE` | Processor jobs queue. Host default is the Floci `spreadsheet-jobs` queue on port 4566.                       |
+| `SQS_ENDPOINT`                         | Floci URL. Leave unset in CDP; the platform injects the regional endpoint.                                   |
+| `SPREADSHEET_PROCESSOR_S3_BUCKET`      | Spreadsheet bucket. Local default `spreadsheet-jobs`. Nothing reads it yet.                                  |
+| `AWS_REGION`                           | Defaults to `eu-west-2`.                                                                                     |
+| `WASTE_CLIENT_AUTH_*`                  | API keys. Each variable with this prefix is an accepted key.                                                 |
 
 ### Dependabot
 
