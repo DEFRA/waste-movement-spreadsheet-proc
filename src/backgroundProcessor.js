@@ -101,6 +101,14 @@ const processMessage = async (message, sqsClient, action, queueUrl) => {
   }
 }
 
+/*
+ * How many times SQS has delivered this message, including this receive.
+ * Treated as 1 when missing, e.g. a manually-created message in a test.
+ * Technically, this number is approximate, as the source indicates, caveat ingeniare.
+ */
+export const receiveCount = (message) =>
+  Number(message.Attributes?.ApproximateReceiveCount ?? 1)
+
 export const pollQueue = async ({
   sqsClient,
   queueUrl,
@@ -115,7 +123,8 @@ export const pollQueue = async ({
         QueueUrl: url,
         MaxNumberOfMessages: 1,
         WaitTimeSeconds: 20,
-        VisibilityTimeout: 600
+        VisibilityTimeout: 600,
+        MessageSystemAttributeNames: ['ApproximateReceiveCount']
       })
     )
 

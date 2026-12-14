@@ -20,6 +20,7 @@ import {
   fetchS3Object,
   pollQueue,
   processSpreadsheetJob,
+  receiveCount,
   startWorker
 } from '#/backgroundProcessor.js'
 
@@ -197,7 +198,8 @@ describe('spreadsheet job worker', () => {
               QueueUrl: queueUrl,
               MaxNumberOfMessages: 1,
               WaitTimeSeconds: 20,
-              VisibilityTimeout: 600
+              VisibilityTimeout: 600,
+              MessageSystemAttributeNames: ['ApproximateReceiveCount']
             })
             return { Messages: [message({ smoke: true })] }
           }
@@ -213,6 +215,16 @@ describe('spreadsheet job worker', () => {
     expect(logger.info).toHaveBeenCalledWith('Received 1 message(s)')
     expect(deleted).toEqual(['handle-1'])
     expect(downloadAndParseSpreadsheetInSandbox).not.toHaveBeenCalled()
+  })
+
+  test('receiveCount reads ApproximateReceiveCount as a number', () => {
+    expect(receiveCount({ Attributes: { ApproximateReceiveCount: '3' } })).toBe(
+      3
+    )
+  })
+
+  test('receiveCount treats a message without the attribute as the first receive', () => {
+    expect(receiveCount({ Body: '{}' })).toBe(1)
   })
 
   test('pollQueue does not delete when the queue is empty', async () => {
