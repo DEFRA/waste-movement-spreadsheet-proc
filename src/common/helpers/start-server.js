@@ -2,8 +2,8 @@ import { config } from '#/config.js'
 
 import { createServer } from '#/server.js'
 
-export async function startServer() {
-  const server = await createServer()
+export async function startServer(existingServer) {
+  const server = existingServer ?? (await createServer())
   await server.start()
 
   server.logger.info('Server started successfully')

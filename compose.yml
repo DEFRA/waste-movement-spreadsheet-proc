@@ -11,6 +11,14 @@ services:
       FLOCI_DEFAULT_REGION: eu-west-2
     volumes:
       - ./compose/floci/start.d:/etc/floci/init/start.d:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - aws s3api head-bucket --bucket spreadsheet-jobs && aws sqs get-queue-url --queue-name spreadsheet-jobs
+      interval: 2s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
     networks:
       - cdp-tenant
 
@@ -31,7 +39,7 @@ services:
       - ./compose/mongo:/docker-entrypoint-initdb.d:ro
       - mongodb-data:/data
     healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.hello().ok"]
+      test: ['CMD', 'mongosh', '--eval', 'db.hello().ok']
       interval: 10s
       timeout: 5s
       retries: 3
@@ -52,13 +60,18 @@ services:
       floci:
         condition: service_healthy
       mongodb:
-        condition: service_started
+        condition: service_healthy
     env_file:
       - 'compose/aws.env'
     environment:
       PORT: 3001
       NODE_ENV: development
       MONGO_URI: mongodb://mongodb:27017/
+      AWS_ENDPOINT_URL: http://floci:4566
+      SQS_ENDPOINT: http://floci:4566
+      SPREADSHEET_PROCESSOR_JOBS_SQS_QUEUE: http://floci:4566/000000000000/spreadsheet-jobs
+      SPREADSHEET_PROCESSOR_S3_BUCKET: spreadsheet-jobs
+      WASTE_CLIENT_AUTH_LOCAL: local-dev-key
     networks:
       - cdp-tenant
     volumes:

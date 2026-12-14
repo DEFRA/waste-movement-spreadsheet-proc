@@ -8,6 +8,8 @@ convict.addFormats(convictFormatWithValidator)
 
 const isProduction = process.env.NODE_ENV === 'production'
 const isTest = process.env.NODE_ENV === 'test'
+const isLocalEnvironment =
+  !process.env.ENVIRONMENT || process.env.ENVIRONMENT === 'local'
 
 export const config = convict({
   serviceVersion: {
@@ -126,7 +128,51 @@ export const config = convict({
       default: 'x-cdp-request-id',
       env: 'TRACING_HEADER'
     }
+  },
+  auth: {
+    clients: {
+      doc: 'API client pre-shared keys, loaded from WASTE_CLIENT_AUTH_* environment variables',
+      format: Array,
+      default: []
+    }
+  },
+  aws: {
+    region: {
+      doc: 'AWS region',
+      format: String,
+      default: 'eu-west-2',
+      env: 'AWS_REGION'
+    },
+    sqsEndpoint: {
+      doc: 'SQS endpoint. Leave unset in CDP so the AWS SDK uses the regional endpoint. Set to the Floci URL locally.',
+      format: String,
+      nullable: true,
+      default: isLocalEnvironment ? 'http://127.0.0.1:4566' : null,
+      env: 'SQS_ENDPOINT'
+    },
+    sqsQueueUrl: {
+      doc: 'SQS queue URL for spreadsheet processor jobs',
+      format: String,
+      default: 'http://127.0.0.1:4566/000000000000/spreadsheet-jobs',
+      env: 'SPREADSHEET_PROCESSOR_JOBS_SQS_QUEUE'
+    },
+    s3Bucket: {
+      doc: 'S3 bucket for spreadsheet uploads',
+      format: String,
+      default: 'spreadsheet-jobs',
+      env: 'SPREADSHEET_PROCESSOR_S3_BUCKET'
+    }
   }
 })
+
+export const updateClientAuthKeys = () => {
+  const apiKeys = Object.entries(process.env)
+    .filter(([key]) => key.startsWith('WASTE_CLIENT_AUTH_'))
+    .map(([, value]) => value)
+
+  config.set('auth.clients', apiKeys)
+}
+
+updateClientAuthKeys()
 
 config.validate({ allowed: 'strict' })

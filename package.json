@@ -17,10 +17,12 @@
     "lint": "eslint --cache --cache-strategy content \"**/*.{cjs,js}\"",
     "lint:fix": "npm run lint -- --fix",
     "security-audit": "npm audit --audit-level=critical",
-    "server:debug": "node --watch --inspect-brk=0.0.0.0 --env-file-if-exists=.env ./src",
-    "server:watch": "node --watch --inspect=0.0.0.0 --env-file-if-exists=.env ./src",
+    "server:debug": "nodemon --inspect-brk=0.0.0.0 --ext js,json --legacy-watch --exec \"node --env-file-if-exists=.env\" ./src",
+    "server:watch": "nodemon --inspect=0.0.0.0 --ext js,json --legacy-watch --no-warnings --exec \"node --env-file-if-exists=.env\" ./src",
     "setup:husky": "node -e \"try { (await import('husky')).default() } catch (e) { if (e.code !== 'ERR_MODULE_NOT_FOUND') throw e }\" --input-type module",
     "start": "NODE_ENV=production node . --env-file-if-exists=.env",
+    "start:docker": "docker compose up --build",
+    "stop:docker": "docker compose down",
     "test": "TZ=UTC vitest run --coverage",
     "test:watch": "TZ=UTC vitest"
   },
@@ -30,6 +32,7 @@
   "author": "Defra DDTS",
   "license": "OGL-UK-3.0",
   "dependencies": {
+    "@aws-sdk/client-sqs": "3.1152.0",
     "@aws-sdk/credential-providers": "3.1152.0",
     "@defra/cdp-auditing": "0.7.0",
     "@defra/cdp-metrics": "0.6.1",
@@ -45,7 +48,7 @@
     "hapi-pulse": "4.0.0",
     "joi": "18.2.9",
     "mongo-locks": "3.2.0",
-    "mongodb": "7.7.0",
+    "mongodb": "7.9.1",
     "pino": "10.4.0",
     "pino-pretty": "13.2.0"
   },
@@ -54,10 +57,20 @@
     "eslint": "9.39.5",
     "husky": "9.1.7",
     "neostandard": "0.13.0",
+    "nodemon": "3.1.14",
     "npm-run-all": "4.1.5",
     "prettier": "3.9.10",
     "vitest": "4.1.11",
     "vitest-fetch-mock": "0.4.5",
     "vitest-mongodb": "1.0.3"
+  },
+  "overrides": {
+    "mongodb-memory-server": "11.2.0",
+    "eslint": {
+      "cross-spawn": "7.1.2"
+    },
+    "npm-run-all": {
+      "cross-spawn": "6.0.10"
+    }
   }
 }

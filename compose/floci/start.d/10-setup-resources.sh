@@ -1,7 +1,7 @@
 #!/bin/bash
+set -eu
 
-# S3 buckets
-#aws s3 mb s3://my-bucket
-
-# SQS queues
-#aws sqs create-queue --queue-name my-queue
+# Idempotent enough for local restarts: create-queue returns the existing queue,
+# and mb is ignored when the bucket is already there.
+aws s3 mb s3://spreadsheet-jobs || true
+aws sqs create-queue --queue-name spreadsheet-jobs
