@@ -35,8 +35,11 @@ describe('logger destination', () => {
     }))
     const { loggerOptions } = await import('./logger-options.js')
 
-    expect(loggerOptions.mixin()).toEqual({ trace: { id: 'trace-1' } })
-    expect(loggerOptions.mixin()).toEqual({})
+    expect(loggerOptions().mixin()).toEqual({ trace: { id: 'trace-1' } })
+    expect(loggerOptions().mixin()).toEqual({})
+    expect(loggerOptions('message-trace').mixin()).toEqual({
+      trace: { id: 'message-trace' }
+    })
     vi.doUnmock('@defra/hapi-tracing')
   })
 
