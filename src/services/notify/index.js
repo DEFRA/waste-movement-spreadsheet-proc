@@ -9,7 +9,7 @@ import {
   TransientApiError
 } from '#/common/helpers/exceptions.js'
 
-const govPayUrl = 'https://api.notifications.service.gov.uk'
+const govNotifyUrl = 'https://api.notifications.service.gov.uk'
 
 const agent = createAgent()
 
@@ -124,7 +124,7 @@ const send = async ({
       logger.info(`Attaching file`)
       personalisation.link_to_file = prepareUpload(file)
     }
-    const response = await wreck.post(`${govPayUrl}/v2/notifications/email`, {
+    const response = await wreck.post(`${govNotifyUrl}/v2/notifications/email`, {
       json: 'strict',
       headers: {
         Authorization: 'Bearer ' + createGovukNotifyToken(parseGovNotifyKey())
