@@ -16,12 +16,106 @@ import {
 import { getWorksheetMeta } from '#/services/spreadsheetImport/worksheetMetadata.js'
 import { validate } from '#/services/spreadsheetImport/validator.js'
 
+const updateRowNumber = (rowNumbers, r, rowNames, joinKey) => (x) => {
+  rowNumbers[r][rowNames[1]].push(x['--rowNumber'])
+  delete x['--rowNumber']
+  deleteLeaf(x, joinKey)
+  return x
+}
+
+const processJoinData = (
+  data,
+  intoKey,
+  groupedItems,
+  i,
+  joinDefinition,
+  { transform, errors, rowNumbers }
+) => {
+  const { joinKey, target, rowNames, process } = joinDefinition
+  const r = getIn(data[intoKey][i], joinKey)
+  rowNumbers[r] = {
+    [rowNames[0]]: data[intoKey][i]['--rowNumber'],
+    [rowNames[1]]: []
+  }
+  if (r && groupedItems[r] && groupedItems[r].length > 0) {
+    if (typeof process === 'function') {
+      data[intoKey][i] = process(data[intoKey][i])
+    }
+    updateIn(
+      data[intoKey][i],
+      target,
+      groupedItems[r].map((item) =>
+        updateRowNumber(rowNumbers, r, rowNames, joinKey)(item)
+      )
+    )
+  }
+  // WARNING: mutabliy updates movements array from supplied transform
+  collectCellErrors(
+    errors[intoKey],
+    () => (data[intoKey][i] = transform(data[intoKey][i])),
+    null,
+    [null, data[intoKey][i]['--rowNumber']],
+    {}
+  ) // nosonar
+  delete data[intoKey][i]['--rowNumber']
+  if (r) {
+    delete groupedItems[r]
+  }
+}
+
+const applyJoin = (context, data, joinDefinition) => {
+  const { transform, errorWorksheet, errors, rowNumbers } = context
+  const { joinKey, keys, refCols } = joinDefinition
+  const [intoKey, fromKey] = keys
+  keys.reduce((e, k) => {
+    if (e[k] == null) {
+      e[k] = []
+    }
+    return e
+  }, errors)
+  const groupedItems = Object.groupBy(data[fromKey], (x) => getIn(x, joinKey))
+  const [trunkRefCol, branchRefCol] = refCols
+  for (let i = 0; i < data[intoKey].length; i++) {
+    processJoinData(data, intoKey, groupedItems, i, joinDefinition, {
+      transform,
+      errors,
+      rowNumbers
+    })
+  }
+  if (data[intoKey].length === 0) {
+    errors[intoKey].push(
+      cellError(
+        trunkRefCol,
+        errorWorksheet.firstRowOfData,
+        'No movements recognised',
+        errorWorksheet.worksheetName
+      )
+    )
+  }
+  if (Object.keys(groupedItems).length > 0) {
+    for (const item of Object.values(groupedItems).flatMap((x) => x)) {
+      if (getIn(item, joinKey)) {
+        errors.items.push(
+          cellError(
+            branchRefCol,
+            item['--rowNumber'],
+            'No waste movements for unique reference'
+          )
+        )
+      }
+    }
+  }
+  return { ...data, errors, rowNumbers }
+}
+
 export const joinWasteItems = (flatData, worksheetMetadata) => {
-  const transform = worksheetMetadata.transform
-  const errorWorksheet =
-    worksheetMetadata.worksheets[worksheetMetadata.defaultErrorWorksheet]
-  const errors = {}
-  const rowNumbers = {}
+  const context = {
+    transform: worksheetMetadata.transform,
+    errorWorksheet:
+      worksheetMetadata.worksheets[worksheetMetadata.defaultErrorWorksheet],
+    errors: {},
+    rowNumbers: {}
+  }
   const extractedData = Object.entries(flatData).reduce(
     (x, [k, { elements }]) => {
       x[k] = elements
@@ -29,97 +123,20 @@ export const joinWasteItems = (flatData, worksheetMetadata) => {
     },
     {}
   )
-  const updateRowNumber = (r, rowNames, joinKey) => {
-    return (x) => {
-      rowNumbers[r][rowNames[1]].push(x['--rowNumber'])
-      delete x['--rowNumber']
-      deleteLeaf(x, joinKey)
-      return x
-    }
-  }
-
-  const processJoinData = (data, intoKey, is, i, joinDefinition) => {
-    const { joinKey, target, rowNames, process } = joinDefinition
-    const r = getIn(data[intoKey][i], joinKey)
-    rowNumbers[r] = {
-      [rowNames[0]]: data[intoKey][i]['--rowNumber'],
-      [rowNames[1]]: []
-    }
-    if (r && is[r] && is[r].length > 0) {
-      if (typeof process === 'function') {
-        data[intoKey][i] = process(data[intoKey][i])
-      }
-      updateIn(
-        data[intoKey][i],
-        target,
-        is[r].map(updateRowNumber(r, rowNames, joinKey))
-      )
-    }
-    // WARNING: mutabliy updates movements array from supplied transform
-    collectCellErrors(
-      errors[intoKey],
-      () => (data[intoKey][i] = transform(data[intoKey][i])),
-      null,
-      [null, data[intoKey][i]['--rowNumber']],
-      {}
-    ) // nosonar
-    delete data[intoKey][i]['--rowNumber']
-    if (r) {
-      delete is[r]
-    }
-  }
-
-  const rf = (data, joinDefinition) => {
-    const { joinKey, keys, refCols } = joinDefinition
-    const [intoKey, fromKey] = keys
-    keys.reduce((e, k) => {
-      if (e[k] == null) {
-        e[k] = []
-      }
-      return e
-    }, errors)
-    const is = Object.groupBy(data[fromKey], (x) => getIn(x, joinKey))
-    const [trunkRefCol, branchRefCol] = refCols
-    for (let i = 0; i < data[intoKey].length; i++) {
-      processJoinData(data, intoKey, is, i, joinDefinition)
-    }
-    if (data[intoKey].length === 0) {
-      errors[intoKey].push(
-        cellError(
-          trunkRefCol,
-          errorWorksheet.firstRowOfData,
-          'No movements recognised',
-          errorWorksheet.worksheetName
-        )
-      )
-    }
-    if (Object.keys(is).length > 0) {
-      for (const i of Object.values(is).flatMap((x) => x)) {
-        if (getIn(i, joinKey)) {
-          errors.items.push(
-            cellError(
-              branchRefCol,
-              i['--rowNumber'],
-              'No waste movements for unique reference'
-            )
-          )
-        }
-      }
-    }
-    return { ...data, errors, rowNumbers }
-  }
 
   if (
     Array.isArray(worksheetMetadata.joins) &&
     worksheetMetadata.joins.length > 0
   ) {
-    return worksheetMetadata.joins.reduce(rf, extractedData)
-  } else {
-    return Object.entries(flatData).reduce((data, [k, { elements }]) => {
-      data[k] = elements
-      return { ...data, errors, rowNumbers }
-    }, {})
+    return worksheetMetadata.joins.reduce(
+      (data, joinDefinition) => applyJoin(context, data, joinDefinition),
+      extractedData
+    )
   }
+  return Object.entries(flatData).reduce((data, [k, { elements }]) => {
+    data[k] = elements
+    return { ...data, errors: context.errors, rowNumbers: context.rowNumbers }
+  }, {})
 }
 
 export const parseExcelFile = (() => {

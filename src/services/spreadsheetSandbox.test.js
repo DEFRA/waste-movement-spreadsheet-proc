@@ -122,7 +122,7 @@ describe('downloadAndParseSpreadsheetInSandbox', () => {
     expect(args[1]).toContain('exec node')
     expect(args[1]).toContain('"$8"')
     expect(args[10]).toBe('')
-    // positional args: $0='sh', $1=worker, $2=bucket, $3=key, $4=referenceNumber, $5=org, $6=uploadType, $7=traceId, $8=localFile
+    // positional args: $0='sh', $1=worker, $2=bucket, $3=key, $4=referenceNumber, $5=org, $6=uploadType, $7=traceId, $8=stdin flag
     expect(args[2]).toBe('sh')
     expect(args[3]).toMatch(/spreadsheetParseWorker\.js$/)
     expect(args[4]).toBe('bucket-x')
@@ -134,6 +134,34 @@ describe('downloadAndParseSpreadsheetInSandbox', () => {
     expect(opts.stdio).toEqual(['ignore', 'inherit', 'inherit', 'pipe'])
 
     emitResult(child, { hasErrors: false })
+    child.emit('exit', 0, null)
+    await promise
+  })
+
+  it('pipes supplied workbook bytes to the child and does not take a file path', async () => {
+    const child = makeChild()
+    child.stdin = { end: vi.fn() }
+    spawn.mockReturnValue(child)
+    const workbookBytes = Buffer.from('workbook')
+    const promise = downloadAndParseSpreadsheetInSandbox({
+      s3Bucket: 'unused',
+      s3Key: 'unused',
+      referenceNumber: 'ref-1',
+      organisationId: 'org-123',
+      uploadType: 'create',
+      logger,
+      workbookBytes,
+      maxTimeMs: SANDBOX_MAX_TIME_MS
+    })
+    await settle()
+
+    const [, args, opts] = spawn.mock.calls[0]
+    expect(args[10]).toBe('stdin')
+    expect(args.join('\n')).not.toContain('workbook')
+    expect(opts.stdio).toEqual(['pipe', 'inherit', 'inherit', 'pipe'])
+    expect(child.stdin.end).toHaveBeenCalledWith(workbookBytes)
+
+    emitResult(child, { hasErrors: true, errors: {} })
     child.emit('exit', 0, null)
     await promise
   })

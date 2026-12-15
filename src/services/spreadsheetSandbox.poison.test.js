@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 import { downloadAndParseSpreadsheetInSandbox } from '#/services/spreadsheetSandbox.js'
@@ -26,7 +27,7 @@ describe('poisoned spreadsheet', () => {
         organisationId: 'org-1',
         uploadType: 'create',
         logger,
-        localFile: memoryBomb
+        workbookBytes: fs.readFileSync(memoryBomb)
       })
 
       expect(result).toEqual(

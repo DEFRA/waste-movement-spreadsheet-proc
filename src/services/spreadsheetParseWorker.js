@@ -7,7 +7,7 @@ argv[4] = reference number
 argv[5] = organisationId
 argv[6] = uploadType ('create' | 'update')
 argv[7] = traceId (for logging)
-argv[8] = optional local file path. Set only by tests; a queue message leaves this empty and the workbook is read from S3.
+argv[8] = 'stdin' when the parent pipes the workbook bytes. A queue message leaves this empty and the workbook is read from S3.
 
 The parse result is written to fd 3, which should be a pipe, so it doesn't run into log output or a stray output of any sort; logs will be on fd 1.
 
@@ -31,8 +31,7 @@ const [
   referenceNumber,
   organisationId,
   uploadType,
-  traceId,
-  localFile
+  traceId
 ] = process.argv
 
 const writeResult = (result) => {
@@ -65,16 +64,20 @@ const fetchS3Object = async (s3Client, Bucket, Key) => {
   return Buffer.concat(chunks)
 }
 
+const readWorkbook = async () => {
+  // The parent pipes bytes only for tests. The argument is a flag, never a path.
+  if (process.argv[8] === 'stdin') {
+    return fs.readFileSync(0)
+  }
+  const s3Client = constructS3Client()
+  return fetchS3Object(s3Client, s3Bucket, s3Key)
+}
+
 // TODO: make this unit testable
 const run = async () => {
   // argv carries '' (no trace) or sometimes the literal string 'null'; treat both as no trace id.
   const logger = createLogger(traceId && traceId !== 'null' ? traceId : null)
-  const s3Client = constructS3Client()
-
-  // A local path is only passed by tests. Queue messages always come from S3.
-  const buffer = localFile
-    ? fs.readFileSync(localFile)
-    : await fetchS3Object(s3Client, s3Bucket, s3Key)
+  const buffer = await readWorkbook()
   logger.info(
     `ReferenceNumber: ${referenceNumber} -- Fetching bytes: ${buffer.length}`
   )
@@ -99,13 +102,14 @@ const run = async () => {
   })
 }
 
-run()
-  .then(() => process.exit(0))
-  .catch((e) => {
-    // An unexpected parse failure (not a resource breach). Reported under its own
-    // `parseError` key — distinct from the `errors` validation map of a normal
-    // result — so the parent (spreadsheetSandbox) can tell it apart and reject.
-    writeResult({ parseError: e?.message ?? String(e) })
-    process.exit(0)
-  })
+try {
+  await run()
+  process.exit(0)
+} catch (e) {
+  // An unexpected parse failure (not a resource breach). Reported under its own
+  // `parseError` key — distinct from the `errors` validation map of a normal
+  // result — so the parent (spreadsheetSandbox) can tell it apart and reject.
+  writeResult({ parseError: e?.message ?? String(e) })
+  process.exit(0)
+}
 /* v8 ignore stop */

@@ -24,6 +24,7 @@ const conf = {
   }
 }
 
+// Skipped because these calls need a live waste-movement-backend and are not part of CI.
 describe.skip('bulk import api calls data - requires service dependencies to be running', () => {
   test('should import some data', { timeout: 50000 }, async () => {
     const { bulkImport } = await import('./bulkImport.js')
@@ -40,6 +41,7 @@ describe.skip('bulk import api calls data - requires service dependencies to be 
     expect(true).toBe(false)
   })
 
+  // Skipped because updating tracking ids here needs a live bulk API.
   test.skip(
     'should update waste tracking IDs',
     { timeout: 50000 },
@@ -440,7 +442,9 @@ describe('Error transforms bulk import data', () => {
         logger
       )
       if (hasErrors) {
-        expect({ fileName, errors, movements, rowNumbers, hasErrors }).toBe({})
+        expect({ fileName, errors, movements, rowNumbers, hasErrors }).toEqual(
+          {}
+        )
       }
       const e = transformBulkApiErrors(
         movements,
