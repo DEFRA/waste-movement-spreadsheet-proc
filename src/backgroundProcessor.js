@@ -1,5 +1,6 @@
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import {
+  ChangeMessageVisibilityCommand,
   DeleteMessageCommand,
   ReceiveMessageCommand,
   SQSClient
@@ -8,9 +9,15 @@ import {
 import { config } from '#/config.js'
 import { createLogger } from '#/common/helpers/logging/logger.js'
 import { PermanentApiError } from '#/common/helpers/exceptions.js'
-import { processSpreadsheetJob } from '#/services/spreadsheetJob.js'
+import {
+  abandonSpreadsheetJob,
+  processSpreadsheetJob
+} from '#/services/spreadsheetJob.js'
 
 const defaultLogger = createLogger()
+
+// Must match dlq_max_receive_count for this queue in cdp-tenant-config.
+export const MAX_RECEIVES = 3
 
 const s3ClientOptions = () => {
   const endpoint = config.get('aws.s3Endpoint')
@@ -103,21 +110,42 @@ export const deleteMessage = async (queue, message, logger) => {
   }
 }
 
+/**
+ * Make the message visible again now rather than after VisibilityTimeout, so SQS
+ * moves it to the dead-letter queue on the next receive.
+ *
+ * @param {Queue} queue
+ * @param {Message} message
+ * @param {object} logger
+ */
+export const releaseMessage = async (queue, message, logger) => {
+  try {
+    await queue.client.send(
+      new ChangeMessageVisibilityCommand({
+        QueueUrl: queue.url,
+        ReceiptHandle: message.ReceiptHandle,
+        VisibilityTimeout: 0
+      })
+    )
+    logger.info(
+      `Message released for dead-lettering with handle ${message.ReceiptHandle}`
+    )
+  } catch (error) {
+    logger.error(`Error releasing message: ${error}`)
+  }
+}
+
 export { processSpreadsheetJob }
 
 export const dispatchProcessJob = (s3Client, db) => async (message) => {
   defaultLogger.debug(
     `Received message ReceiptHandle: ${message.ReceiptHandle} message: ${message.Body}`
   )
-  const body = JSON.parse(message.Body)
-  if (body.uploadId || body.orgId || body.organisationId) {
-    return processSpreadsheetJob(s3Client, body, db)
-  }
-  defaultLogger.info(
-    `Could not dispatch ReceiptHandle: ${message.ReceiptHandle} message: ${JSON.stringify(body)}`
-  )
-  return { logger: defaultLogger }
+  return processSpreadsheetJob(s3Client, JSON.parse(message.Body), db)
 }
+
+export const dispatchAbandonJob = (db) => async (message) =>
+  abandonSpreadsheetJob(JSON.parse(message.Body), db)
 
 /**
  * Process one message, then delete it from the queue if the action succeeds or
@@ -125,12 +153,25 @@ export const dispatchProcessJob = (s3Client, db) => async (message) => {
  * else, e.g. waste-movement-backend is unavailable. In an unhandled crash, the
  * message will simply become visible again after SQS times out.
  *
+ * On the last receive, abandon the message instead of running the action, and
+ * release it rather than delete it, so it ends up on the dead-letter queue.
+ *
  * @param {object} options
  * @param {Queue} options.queue
  * @param {Message} options.message
  * @param {(message: Message) => Promise<{ logger?: object } | undefined>} options.action
+ * @param {(message: Message) => Promise<unknown>} options.abandon
  */
-export const processMessage = async ({ queue, message, action }) => {
+export const processMessage = async ({ queue, message, action, abandon }) => {
+  if (receiveCount(message) >= MAX_RECEIVES) {
+    try {
+      await abandon(message)
+    } catch (error) {
+      defaultLogger.error(`Error while abandoning message: ${error.stack}`)
+    }
+    await releaseMessage(queue, message, defaultLogger)
+    return
+  }
   try {
     const result = await action(message)
     await deleteMessage(queue, message, result?.logger ?? defaultLogger)
@@ -146,9 +187,15 @@ export const processMessage = async ({ queue, message, action }) => {
  * @param {object} options
  * @param {Queue} options.queue
  * @param {(message: Message) => Promise<{ logger?: object } | undefined>} options.action
+ * @param {(message: Message) => Promise<unknown>} options.abandon
  * @param {object} [options.logger]
  */
-export const pollQueue = async ({ queue, action, logger = defaultLogger }) => {
+export const pollQueue = async ({
+  queue,
+  action,
+  abandon,
+  logger = defaultLogger
+}) => {
   try {
     const message = await receiveMessage(queue)
     if (!message) {
@@ -156,7 +203,7 @@ export const pollQueue = async ({ queue, action, logger = defaultLogger }) => {
       return
     }
     logger.info('Received 1 message(s)')
-    await processMessage({ queue, message, action })
+    await processMessage({ queue, message, action, abandon })
   } catch (error) {
     logger.error(`Error polling queue: ${error}`)
   }
@@ -177,11 +224,13 @@ export const startWorker = async ({
     url: config.get('aws.sqsQueueUrl')
   }
   const s3Client = constructS3Client()
+  const action = dispatchProcessJob(s3Client, db)
+  const abandon = dispatchAbandonJob(db)
 
   // Sequential poll. The next receive waits until this one finishes.
   // prettier-ignore
   while (shouldContinue()) { // NOSONAR
-    await poll({ queue, action: dispatchProcessJob(s3Client, db) }) // NOSONAR
+    await poll({ queue, action, abandon }) // NOSONAR
     await pause(1000) // NOSONAR
   }
 }

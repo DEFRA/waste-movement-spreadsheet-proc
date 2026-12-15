@@ -6,6 +6,7 @@ import { saveUpload, setUploadStatus } from '#/repositories/spreadsheet.js'
 import {
   recordApiErrors,
   recordApiMovements,
+  rejectExhaustedReceives,
   rejectFailedApiCall,
   rejectMissingCoordinates,
   rejectParsedSpreadsheet,
@@ -163,5 +164,18 @@ export const processSpreadsheetJob = async (s3Client, message, db) => {
       submitted
     })
   }
+  return { logger }
+}
+
+// The last receive of a job: fail the upload and send the failed email, without parsing.
+export const abandonSpreadsheetJob = async (message, db) => {
+  const logger = createLogger(message.traceId)
+  await rejectExhaustedReceives(
+    message,
+    organisationIdOf(message),
+    db,
+    logger,
+    message.referenceNumber ?? message.uploadId
+  )
   return { logger }
 }

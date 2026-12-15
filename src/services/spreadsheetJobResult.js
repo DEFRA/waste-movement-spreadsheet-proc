@@ -363,6 +363,39 @@ export const rejectUploaderError = async (
   })
 }
 
+/*
+ * SQS has delivered this job at least MAX_RECEIVES times and we kept failing to process it. Fail the upload and tell
+ * the user without parsing again; the message then goes to the DLQ.
+ */
+export const rejectExhaustedReceives = async (
+  message,
+  organisationId,
+  db,
+  logger,
+  emailReferenceNumber
+) => {
+  const { uploadId, referenceNumber, encryptedEmail, encryptedName, filename } =
+    message
+  logger.info(
+    {
+      organisationId,
+      uploadId,
+      referenceNumber,
+      spreadsheetRejectionReasion: 'maxReceivesExceeded'
+    },
+    'GRAFANA_REPORT >> spreadsheet_submission_processed >> rejected >> Too many receives'
+  )
+  await setUploadStatus(db, { uploadId, organisationId }, 'failed')
+  const { email, name } = recipient(encryptedEmail, encryptedName)
+  await sendEmail.sendFailed({
+    email,
+    name,
+    referenceNumber: emailReferenceNumber,
+    filename,
+    logger
+  })
+}
+
 export const rejectMissingCoordinates = async (
   message,
   organisationId,

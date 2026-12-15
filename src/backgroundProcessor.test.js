@@ -1,5 +1,6 @@
 import { PutObjectCommand } from '@aws-sdk/client-s3'
 import {
+  ChangeMessageVisibilityCommand,
   DeleteMessageCommand,
   ReceiveMessageCommand
 } from '@aws-sdk/client-sqs'
@@ -14,8 +15,10 @@ import { decrypt } from '#/services/decrypt.js'
 import { sendEmail } from '#/services/notify/index.js'
 import { downloadAndParseSpreadsheetInSandbox } from '#/services/spreadsheetSandbox.js'
 import {
+  MAX_RECEIVES,
   constructSqsClient,
   deleteMessage,
+  dispatchAbandonJob,
   dispatchProcessJob,
   fetchS3Object,
   pollQueue,
@@ -23,6 +26,7 @@ import {
   processSpreadsheetJob,
   receiveCount,
   receiveMessage,
+  releaseMessage,
   startWorker
 } from '#/backgroundProcessor.js'
 
@@ -76,12 +80,13 @@ const queueUrl = 'http://127.0.0.1:4566/000000000000/spreadsheet-jobs'
 
 /*
  * A stand-in queue: a receive returns `messages`, and the client records every
- * command it is sent and every receipt handle it is asked to delete. `fail`
- * makes every command throw that error.
+ * command it is sent and every receipt handle it is asked to delete or release.
+ * `fail` makes every command throw that error.
  */
 const fakeQueue = ({ messages = [], fail } = {}) => {
   const sent = []
   const deleted = []
+  const released = []
   const client = {
     send: async (command) => {
       sent.push(command)
@@ -91,12 +96,21 @@ const fakeQueue = ({ messages = [], fail } = {}) => {
       if (command instanceof ReceiveMessageCommand) {
         return { Messages: messages }
       }
+      if (command instanceof ChangeMessageVisibilityCommand) {
+        released.push(command.input.ReceiptHandle)
+        return {}
+      }
       deleted.push(command.input.ReceiptHandle)
       return {}
     }
   }
-  return { client, url: queueUrl, sent, deleted }
+  return { client, url: queueUrl, sent, deleted, released }
 }
+
+const lastReceive = (body) => ({
+  ...message(body),
+  Attributes: { ApproximateReceiveCount: String(MAX_RECEIVES) }
+})
 
 const memoryDb = () => {
   const docs = []
@@ -232,18 +246,187 @@ describe('spreadsheet job worker', () => {
     )
   })
 
-  test('pollQueue deletes a message that is not a spreadsheet job', async () => {
-    const queue = fakeQueue({ messages: [message({ smoke: true })] })
+  test('releaseMessage makes the message visible again at once', async () => {
+    const queue = fakeQueue()
+
+    await releaseMessage(queue, message(job()), logger)
+
+    const [command] = queue.sent
+    expect(command).toBeInstanceOf(ChangeMessageVisibilityCommand)
+    expect(command.input).toEqual({
+      QueueUrl: queueUrl,
+      ReceiptHandle: 'handle-1',
+      VisibilityTimeout: 0
+    })
+  })
+
+  test('releaseMessage logs a failure and does not throw', async () => {
+    const queue = fakeQueue({ fail: new Error('denied') })
+
+    await expect(
+      releaseMessage(queue, message(job()), logger)
+    ).resolves.toBeUndefined()
+
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('Error releasing message')
+    )
+  })
+
+  test('processMessage runs the action on a receive before the last', async () => {
+    const queue = fakeQueue()
+    const action = vi.fn(async () => ({ logger }))
+    const abandon = vi.fn()
+
+    await processMessage({
+      queue,
+      message: {
+        ...message(job()),
+        Attributes: { ApproximateReceiveCount: String(MAX_RECEIVES - 1) }
+      },
+      action,
+      abandon
+    })
+
+    expect(action).toHaveBeenCalled()
+    expect(abandon).not.toHaveBeenCalled()
+    expect(queue.deleted).toEqual(['handle-1'])
+  })
+
+  test('processMessage abandons and releases the message on the last receive, without running the action', async () => {
+    const queue = fakeQueue()
+    const action = vi.fn()
+    const abandon = vi.fn(async () => {})
+
+    await processMessage({
+      queue,
+      message: lastReceive(job()),
+      action,
+      abandon
+    })
+
+    expect(action).not.toHaveBeenCalled()
+    expect(abandon).toHaveBeenCalledWith(lastReceive(job()))
+    expect(queue.deleted).toEqual([])
+    expect(queue.released).toEqual(['handle-1'])
+  })
+
+  test('processMessage still releases the message when abandoning it throws', async () => {
+    const queue = fakeQueue()
+
+    await processMessage({
+      queue,
+      message: lastReceive(job()),
+      action: vi.fn(),
+      abandon: async () => {
+        throw new Error('mongo unavailable')
+      }
+    })
+
+    expect(queue.deleted).toEqual([])
+    expect(queue.released).toEqual(['handle-1'])
+  })
+
+  test('the last receive of a spreadsheet job fails the upload and sends the failed email without parsing', async () => {
+    // The earlier receives saved the upload and got as far as parsing.
+    const db = memoryDb()
+    db.docs.push({
+      uploadId: 'upload-exhausted',
+      organisationId: 'org-1',
+      uploadStatus: 'parsing'
+    })
+    const queue = fakeQueue({
+      messages: [lastReceive(job({ uploadId: 'upload-exhausted' }))]
+    })
 
     await pollQueue({
       queue,
-      action: dispatchProcessJob({ send: vi.fn() }, memoryDb()),
+      action: dispatchProcessJob({ send: vi.fn() }, db),
+      abandon: dispatchAbandonJob(db),
+      logger
+    })
+
+    expect(downloadAndParseSpreadsheetInSandbox).not.toHaveBeenCalled()
+    expect(statuses(db)).toEqual(['failed'])
+    expect(db.docs).toEqual([
+      expect.objectContaining({
+        uploadId: 'upload-exhausted',
+        organisationId: 'org-1',
+        uploadStatus: 'failed'
+      })
+    ])
+    expect(sendEmail.sendFailed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        email: 'ada@example.com',
+        referenceNumber: 'ref-1',
+        filename: 'create.xlsx'
+      })
+    )
+    expect(queue.deleted).toEqual([])
+    expect(queue.released).toEqual(['handle-1'])
+  })
+
+  test('a poisoned file is parsed on the receives before the last and never again', async () => {
+    const db = memoryDb()
+    const poisoned = job({
+      uploadId: 'upload-poisoned',
+      s3Key: 'test-resources/poisoned/15GBRAM.xlsx',
+      filename: '15GBRAM.xlsx'
+    })
+    /*
+     * A crashed worker (e.g. exceljs running out of memory) never reaches its own error handling, so SQS just
+     * redelivers. TransientApiError is the nearest stand-in here: it leaves the message on the queue without a
+     * final email.
+     */
+    downloadAndParseSpreadsheetInSandbox.mockRejectedValue(
+      new TransientApiError('Worker crashed while parsing', {})
+    )
+    const action = dispatchProcessJob({ send: vi.fn() }, db)
+    const abandon = dispatchAbandonJob(db)
+    const queues = []
+
+    // SQS redelivers the same message with a higher ApproximateReceiveCount each time.
+    for (let receives = 1; receives <= MAX_RECEIVES; receives++) {
+      const queue = fakeQueue({
+        messages: [
+          {
+            ...message(poisoned),
+            Attributes: { ApproximateReceiveCount: String(receives) }
+          }
+        ]
+      })
+      queues.push(queue)
+      await pollQueue({ queue, action, abandon, logger })
+    }
+
+    // Parsed on receives 1 and 2 only. The last receive does not parse.
+    expect(downloadAndParseSpreadsheetInSandbox).toHaveBeenCalledTimes(
+      MAX_RECEIVES - 1
+    )
+    const [first, second, last] = queues
+    expect(first.deleted).toEqual([])
+    expect(second.deleted).toEqual([])
+    expect(last.deleted).toEqual([])
+    expect(last.released).toEqual(['handle-1'])
+
+    // The user hears nothing until the last receive, then gets exactly one failed email.
+    expect(sendEmail.sendFailed).toHaveBeenCalledTimes(1)
+    expect(statuses(db).at(-1)).toBe('failed')
+  })
+
+  test('pollQueue processes a spreadsheet job and deletes the message', async () => {
+    const db = memoryDb()
+    const queue = fakeQueue({ messages: [message(job({ hasError: true }))] })
+
+    await pollQueue({
+      queue,
+      action: dispatchProcessJob({ send: vi.fn() }, db),
+      abandon: dispatchAbandonJob(db),
       logger
     })
 
     expect(logger.info).toHaveBeenCalledWith('Received 1 message(s)')
+    expect(statuses(db)).toEqual(['received', 'failed'])
     expect(queue.deleted).toEqual(['handle-1'])
-    expect(downloadAndParseSpreadsheetInSandbox).not.toHaveBeenCalled()
   })
 
   test('receiveCount reads ApproximateReceiveCount as a number', () => {
