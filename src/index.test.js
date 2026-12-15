@@ -1,5 +1,7 @@
+const db = { name: 'spreadsheets' }
+
 const { createServer, startServer, startWorker } = vi.hoisted(() => ({
-  createServer: vi.fn(async () => ({ started: true })),
+  createServer: vi.fn(async () => ({ started: true, db })),
   startServer: vi.fn(async () => {}),
   startWorker: vi.fn(() => Promise.resolve())
 }))
@@ -13,8 +15,8 @@ describe('app entry point', () => {
     await import('#/index.js')
 
     expect(createServer).toHaveBeenCalledOnce()
-    expect(startWorker).toHaveBeenCalledOnce()
-    expect(startServer).toHaveBeenCalledWith({ started: true })
+    expect(startWorker).toHaveBeenCalledWith({ db })
+    expect(startServer).toHaveBeenCalledWith({ started: true, db })
     expect(startWorker.mock.invocationCallOrder[0]).toBeLessThan(
       startServer.mock.invocationCallOrder[0]
     )

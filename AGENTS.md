@@ -22,7 +22,7 @@ Run from the repository root with the Node version in [.nvmrc](./.nvmrc). Script
 | Format    | `npm run format:check`                      |
 | Lint      | `npm run lint`                              |
 
-`npm run start:docker` starts this service with Floci and MongoDB. `npm run dev` is the host watcher when those containers are already running. See [README.md](./README.md).
+`npm run start:docker` starts this service with Floci, MongoDB, and waste-movement-backend. `npm run dev` is the host watcher when those containers are already running. See [README.md](./README.md).
 
 `npm test` runs Vitest in UTC with coverage. `mongodb-memory-server` binds a local port; run it outside a sandbox if startup fails.
 
@@ -30,10 +30,10 @@ Run from the repository root with the Node version in [.nvmrc](./.nvmrc). Script
 
 - **Routes:** [src/plugins/router.js](./src/plugins/router.js). [GET /health](./src/routes/health.js) stays unauthenticated. [GET /auth-check](./src/routes/auth-check.js) requires strategy `api-key-auth` and returns `{ message: 'success' }`. It exists so a valid `x-auth-token` can be accepted and a missing one rejected. Do not add a spreadsheet or status API here.
 - **Auth:** [src/plugins/auth.js](./src/plugins/auth.js). `x-auth-token` or `Authorization: Basic` (password segment). Keys come from env vars starting with `WASTE_CLIENT_AUTH_`, loaded by `updateClientAuthKeys` in [src/config.js](./src/config.js).
-- **Worker:** [src/backgroundProcessor.js](./src/backgroundProcessor.js) long-polls, logs the message body, and deletes the message. It does not parse a spreadsheet.
-- **Startup:** [src/index.js](./src/index.js) calls `createServer()` before `startWorker()`, then `startServer(server)`. Server creation loads the TLS context used by MongoDB.
-- **Config:** [src/config.js](./src/config.js). CDP sets `ENVIRONMENT`, `MONGO_URI`, `MONGO_DATABASE`, `SPREADSHEET_PROCESSOR_JOBS_SQS_QUEUE`, `SPREADSHEET_PROCESSOR_S3_BUCKET`, and `WASTE_CLIENT_AUTH_*`. Leave `SQS_ENDPOINT` unset in CDP. Local default queue is `http://127.0.0.1:4566/000000000000/spreadsheet-jobs`. `SPREADSHEET_PROCESSOR_S3_BUCKET` is configured only; nothing reads S3 yet.
-- **Local AWS:** Floci, not LocalStack. [compose/floci/start.d/10-setup-resources.sh](./compose/floci/start.d/10-setup-resources.sh) creates bucket and queue `spreadsheet-jobs`. Compose points the app at `http://floci:4566`.
+- **Worker:** [src/backgroundProcessor.js](./src/backgroundProcessor.js) long-polls `SPREADSHEET_PROCESSOR_JOBS_SQS_QUEUE`. On dequeue it writes a `spreadsheets` row, parses the workbook in the sandbox, POSTs a create or PUTs an update to waste-movement-backend `/bulk/{referenceNumber}/movements/receive`, writes `{s3Key}-processed`, then sends Gov Notify. Decrypt email and name only inside that send. Delete the message after success or a permanent failure. Leave it on the queue when the error is `TransientApiError`. Do not read `ApproximateReceiveCount`. Do not add a status GET.
+- **Startup:** [src/index.js](./src/index.js) calls `createServer()` before `startWorker({ db: server.db })`, then `startServer(server)`. Server creation loads the TLS context used by MongoDB. The worker uses that Mongo client.
+- **Config:** [src/config.js](./src/config.js). CDP sets `ENVIRONMENT`, `MONGO_URI`, `MONGO_DATABASE`, `SPREADSHEET_PROCESSOR_JOBS_SQS_QUEUE`, `SPREADSHEET_PROCESSOR_S3_BUCKET`, and `WASTE_CLIENT_AUTH_*`. Leave `SQS_ENDPOINT` and `S3_ENDPOINT` unset in CDP. Local defaults point at Floci on `127.0.0.1:4566`. Bulk upload, Notify templates, and `ENCRYPTION_KEY` have defaults that let an idle process boot when the env vars are unset. `GOV_NOTIFY_KEY` stays unset until a job must send mail.
+- **Local AWS:** Floci, not LocalStack. [compose/floci/start.d/10-setup-resources.sh](./compose/floci/start.d/10-setup-resources.sh) creates bucket and queue `spreadsheet-jobs`. Compose points the app at `http://floci:4566` and at `http://waste-movement-backend:3002` with the local Basic credentials. MongoDB runs as a single-node replica set so waste-movement-backend can use it.
 
 ## Testing conventions
 
@@ -51,13 +51,13 @@ Keep tests beside the code as `*.test.js`. Route tests use `createServer()`, `se
 
 ### Ask first
 
-- Dependencies, CDP workflow edits, and anything that parses a spreadsheet or calls Notify.
+- Dependencies and CDP workflow edits.
 
 ### Never
 
-- Add `ENCRYPTION_KEY`, waste-movement-backend credentials, or frontend flag and allowlist changes.
+- Commit live `ENCRYPTION_KEY`, `GOV_NOTIFY_KEY`, or waste-movement-backend credentials. Local compose and `.env.example` use the same dummy Basic password as waste-organisation-backend.
+- Add a frontend flag or allowlist change.
 - Swap Floci for LocalStack.
-- Commit secrets.
 
 ## Scoped AGENTS.md
 

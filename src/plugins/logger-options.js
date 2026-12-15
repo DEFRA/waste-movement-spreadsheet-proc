@@ -18,7 +18,7 @@ const formatters = {
   'pino-pretty': { transport: { target: 'pino-pretty' } }
 }
 
-export const loggerOptions = {
+export const loggerOptions = (traceId) => ({
   enabled: logConfig.isEnabled,
   ignorePaths: ['/health'],
   redact: {
@@ -30,13 +30,13 @@ export const loggerOptions = {
   nesting: true,
   mixin() {
     const mixinValues = {}
-    const traceId = getTraceId()
-    if (traceId) {
-      mixinValues.trace = { id: traceId }
+    const id = traceId || getTraceId()
+    if (id) {
+      mixinValues.trace = { id }
     }
     return mixinValues
   }
-}
+})
 
 export const logDestination =
   logConfig.format === 'ecs'

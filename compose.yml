@@ -31,19 +31,69 @@ services:
 
   mongodb:
     image: mongo:7.0.28
+    entrypoint: ['bash', '/compose/mongo_setup.sh']
     networks:
       - cdp-tenant
     ports:
       - '27017:27017'
     volumes:
-      - ./compose/mongo:/docker-entrypoint-initdb.d:ro
-      - mongodb-data:/data
+      - ./compose/mongo/mongo_setup.sh:/compose/mongo_setup.sh:ro
+      - mongodb-data:/data/db
     healthcheck:
-      test: ['CMD', 'mongosh', '--eval', 'db.hello().ok']
-      interval: 10s
+      test:
+        [
+          'CMD',
+          'mongosh',
+          '--quiet',
+          '--eval',
+          "try { var status = rs.status(); if (status.members[0].stateStr === 'PRIMARY') { quit(0); } else { quit(1); } } catch(e) { quit(1); }"
+        ]
+      interval: 5s
       timeout: 5s
-      retries: 3
-      start_period: 30s
+      retries: 10
+      start_period: 40s
+
+  waste-tracking-id-backend:
+    image: defradigital/waste-tracking-id-backend:latest
+    ports:
+      - '3003:3001'
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    environment:
+      PORT: 3001
+      NODE_ENV: development
+      ENVIRONMENT: local
+      MONGO_URI: mongodb://mongodb:27017/?replicaSet=rs0&directConnection=true
+      ACCESS_CRED_WASTE_MOVEMENT_EXTERNAL_API: d2FzdGUtbW92ZW1lbnQtZXh0ZXJuYWwtYXBpPTkyZmE2ODFlLTQ0YjQtNGI5Yy04ZjdhLTU5YzExNzc1NzQ1Mg==
+      ACCESS_CRED_WASTE_MOVEMENT_BACKEND: d2FzdGUtbW92ZW1lbnQtYmFja2VuZD05MmZhNjgxZS00NGI0LTRiOWMtOGY3YS01OWMxMTc3NTc0NTI=
+    networks:
+      - cdp-tenant
+
+  waste-movement-backend:
+    image: defradigital/waste-movement-backend:latest
+    ports:
+      - '3002:3002'
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      waste-tracking-id-backend:
+        condition: service_started
+    environment:
+      PORT: 3002
+      NODE_ENV: development
+      ENVIRONMENT: local
+      MONGO_URI: mongodb://mongodb:27017/?replicaSet=rs0&directConnection=true
+      ORG_API_CODES: 'MGUyMWM0NzctODg1My00NTg5LTk5MGMtYWE3ODJiNzQzMWVlPTBlMjFjNDc3LTg4NTMtNDU4OS05OTBjLWFhNzgyYjc0MzFlZQ=='
+      MONGO_READ_PREFERENCE: primary
+      ACCESS_CRED_WASTE_MOVEMENT_BACKEND: d2FzdGUtbW92ZW1lbnQtYmFja2VuZD05MmZhNjgxZS00NGI0LTRiOWMtOGY3YS01OWMxMTc3NTc0NTI=
+      ACCESS_CRED_WASTE_MOVEMENT_EXTERNAL_API: d2FzdGUtbW92ZW1lbnQtZXh0ZXJuYWwtYXBpPTkyZmE2ODFlLTQ0YjQtNGI5Yy04ZjdhLTU5YzExNzc1NzQ1Mg==
+      ACCESS_CRED_WASTE_ORGANISATIONS_BACKEND: d2FzdGUtb3JnYW5pc2F0aW9ucy1iYWNrZW5kPTkyZmE2ODFlLTQ0YjQtNGI5Yy04ZjdhLTU5YzExNzc1NzQ1Mg==
+      SERVICE_AUTH_PASSWORD: 92fa681e-44b4-4b9c-8f7a-59c117757452
+      SERVICE_AUTH_PASSWORD_WASTE_MOVEMENT_BACKEND: 92fa681e-44b4-4b9c-8f7a-59c117757452
+      WASTE_TRACKING_SERVICE_URL: http://waste-tracking-id-backend:3001
+    networks:
+      - cdp-tenant
 
   ################################################################################
 
@@ -61,17 +111,27 @@ services:
         condition: service_healthy
       mongodb:
         condition: service_healthy
+      waste-movement-backend:
+        condition: service_started
     env_file:
       - 'compose/aws.env'
     environment:
       PORT: 3001
       NODE_ENV: development
-      MONGO_URI: mongodb://mongodb:27017/
+      MONGO_URI: mongodb://mongodb:27017/?replicaSet=rs0&directConnection=true
       AWS_ENDPOINT_URL: http://floci:4566
       SQS_ENDPOINT: http://floci:4566
+      S3_ENDPOINT: http://floci:4566
+      AWS_S3_FORCE_PATH_STYLE: true
+      AWS_S3_CHECKSUM_MODE: DISABLED
       SPREADSHEET_PROCESSOR_JOBS_SQS_QUEUE: http://floci:4566/000000000000/spreadsheet-jobs
       SPREADSHEET_PROCESSOR_S3_BUCKET: spreadsheet-jobs
+      BULK_UPLOAD_ENDPOINT: http://waste-movement-backend:3002
+      BULK_UPLOAD_USERNAME: waste-organisations-backend
+      BULK_UPLOAD_PASSWORD: 92fa681e-44b4-4b9c-8f7a-59c117757452
+      BULK_UPLOAD_COPY_SPREADSHEET_TO_DISK: true
       WASTE_CLIENT_AUTH_LOCAL: local-dev-key
+      GOV_NOTIFY_KEY: ${GOV_NOTIFY_KEY:-}
     networks:
       - cdp-tenant
     volumes:

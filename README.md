@@ -1,6 +1,6 @@
 # waste-movement-spreadsheet-proc
 
-Hapi API and SQS worker in one process. The worker long-polls the spreadsheet jobs queue, logs the message body, and deletes the message. It does not parse a spreadsheet yet.
+Hapi API and SQS worker in one process. The worker long-polls the spreadsheet jobs queue. For each message it writes an upload row, parses the workbook, submits it to waste-movement-backend, stores `{s3Key}-processed`, sends Gov Notify, and deletes the message. A transient waste-movement-backend or Notify error leaves the message on the queue.
 
 - [Prerequisites](#prerequisites)
 - [Run it locally](#run-it-locally)
@@ -25,11 +25,11 @@ Hapi API and SQS worker in one process. The worker long-polls the spreadsheet jo
 
 - [Node.js](http://nodejs.org/) from [.nvmrc](./.nvmrc) (`nvm use`)
 - [Docker](https://www.docker.com/)
-- The AWS CLI, only if you want to put a message on the local queue
+- The AWS CLI is not required on the host. Compose includes the Floci image, which has the CLI.
 
 ## Run it locally
 
-Run the service with Floci and MongoDB in Docker. From the repo root:
+Run the service with Floci, MongoDB, and waste-movement-backend in Docker. From the repo root:
 
 ```bash
 nvm use
@@ -37,7 +37,9 @@ npm ci
 npm run start:docker
 ```
 
-The app container mounts `./src` and reloads when those files change. It listens on port 3001 and polls `http://floci:4566/000000000000/spreadsheet-jobs`. Compose sets `WASTE_CLIENT_AUTH_LOCAL=local-dev-key`. Floci creates that queue and the `spreadsheet-jobs` bucket from [compose/floci/start.d/10-setup-resources.sh](./compose/floci/start.d/10-setup-resources.sh), and Compose waits until both exist and Mongo accepts connections before starting this container.
+The app container mounts `./src` and reloads when those files change. It listens on port 3001 and polls `http://floci:4566/000000000000/spreadsheet-jobs`. Compose sets `WASTE_CLIENT_AUTH_LOCAL=local-dev-key` and points bulk upload at `http://waste-movement-backend:3002`. Floci creates that queue and the `spreadsheet-jobs` bucket from [compose/floci/start.d/10-setup-resources.sh](./compose/floci/start.d/10-setup-resources.sh), and Compose waits until both exist and Mongo is a primary before starting this container.
+
+`GOV_NOTIFY_KEY` is not in the repo. Export it in the shell before `npm run start:docker` when you want a job to send mail. Without it, a job still parses and submits, then fails when it tries to send.
 
 Optional git hooks: `npm run setup:husky`.
 
@@ -56,17 +58,21 @@ curl -H 'x-auth-token: local-dev-key' http://localhost:3001/auth-check
 
 ### Put a message on the queue
 
-Floci is published on the host at port 4566. Send from the host to that URL; it is the same queue the container polls.
+Send from the Floci container. The queue URL inside that container is `http://127.0.0.1:4566`.
+
+Upload a workbook, then send one create message and one update message. `encryptedEmail` and `encryptedName` are the three-part AES-GCM arrays this service decrypts immediately before Notify. The local `ENCRYPTION_KEY` in [.env.example](./.env.example) is the key those arrays must match.
 
 ```bash
-AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_DEFAULT_REGION=eu-west-2 \
-  aws sqs send-message \
+docker compose exec floci aws s3 cp /tmp/create.xlsx s3://spreadsheet-jobs/create.xlsx
+docker compose exec floci aws sqs send-message \
   --endpoint-url http://127.0.0.1:4566 \
   --queue-url http://127.0.0.1:4566/000000000000/spreadsheet-jobs \
-  --message-body '{"smoke":true}'
+  --message-body '{"orgId":"org-1","referenceNumber":"ref-create","uploadId":"upload-create","uploadType":"create","s3Bucket":"spreadsheet-jobs","s3Key":"create.xlsx","filename":"create.xlsx","encryptedEmail":["..."],"encryptedName":["..."],"hasError":false}'
 ```
 
-The service log should show `Received queue message: {"smoke":true}` and then `Message deleted from queue`. The worker does not parse the body.
+Use `uploadType` `update` and a different `s3Key` for the update. A message with `"hasError": true` sends the failed email and does not parse.
+
+The service log should show `GRAFANA_REPORT >> spreadsheet_submission_processed` and then `Message deleted from queue`. The upload row in the `spreadsheets` collection ends as `succeeded` or `failed`. The processed workbook is `s3://spreadsheet-jobs/<s3Key>-processed`.
 
 ### Run the process on the host
 
@@ -74,7 +80,7 @@ Use this when you want the Node process on the host. Start Floci and MongoDB, th
 
 ```bash
 cp .env.example .env
-docker compose up floci mongodb -d
+docker compose up floci mongodb waste-movement-backend waste-tracking-id-backend -d
 npm run dev
 ```
 

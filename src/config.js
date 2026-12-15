@@ -121,6 +121,89 @@ export const config = convict({
     default: null,
     env: 'HTTP_PROXY'
   },
+  bulkUpload: {
+    endpoint: {
+      doc: 'Endpoint for Bulk Import API',
+      format: String,
+      env: 'BULK_UPLOAD_ENDPOINT',
+      default: ''
+    },
+    url: {
+      doc: 'Path for Bulk Import API',
+      format: String,
+      default: '/bulk/{bulkUploadId}/movements/receive',
+      env: 'BULK_UPLOAD_URL'
+    },
+    basicAuth: {
+      username: {
+        doc: 'Username for Bulk Import API',
+        format: String,
+        env: 'BULK_UPLOAD_USERNAME',
+        default: ''
+      },
+      password: {
+        doc: 'Password for Bulk Import API',
+        format: String,
+        env: 'BULK_UPLOAD_PASSWORD',
+        default: ''
+      }
+    },
+    copySpreadsheetToDisk: {
+      doc: 'Write a copy of an annotated spreadsheet to disk. Local development only.',
+      format: Boolean,
+      env: 'BULK_UPLOAD_COPY_SPREADSHEET_TO_DISK',
+      default: false
+    },
+    spreadsheetTimezone: {
+      doc: 'The timezone to assume that dates in the spreadsheet are in',
+      format: String,
+      env: 'BULK_UPLOAD_SPREADSHEET_TIMEZONE',
+      default: 'Europe/London'
+    }
+  },
+  notify: {
+    govNotifyKey: {
+      doc: 'Gov Notify Key',
+      format: String,
+      nullable: true,
+      default: null,
+      env: 'GOV_NOTIFY_KEY'
+    },
+    successTemplate: {
+      doc: 'Gov Notify success template Id',
+      format: String,
+      nullable: true,
+      default: '2ffe3792-f097-421d-b3e2-9de5af81609f',
+      env: 'GOV_NOTIFY_SUCCESSFUL_TEMPLATE'
+    },
+    failedTemplate: {
+      doc: 'Gov Notify failed template Id',
+      format: String,
+      nullable: true,
+      default: '8ad2881f-4904-4c22-a0fb-b001d8d72349',
+      env: 'GOV_NOTIFY_FAILED_TEMPLATE'
+    },
+    failedWithFileTemplate: {
+      doc: 'Gov Notify failed with file template Id',
+      format: String,
+      nullable: true,
+      default: 'e6f9eb36-c2cc-4838-b7ae-1e79847afdd6',
+      env: 'GOV_NOTIFY_FAILED_WITH_FILE_TEMPLATE'
+    }
+  },
+  encryptionKey: {
+    doc: 'base64 encryption key used for encrypting strings',
+    format: String,
+    env: 'ENCRYPTION_KEY',
+    default: '1r1S98SiPcNEN0vtKm3uiXchW0KYzScxArmmKrYkfKg='
+  },
+  encryptionKeyV2: {
+    doc: 'Optional base64 key for ciphertext written after rotation. Tried before encryptionKey. Unset until the new key is deployed.',
+    format: String,
+    nullable: true,
+    default: null,
+    env: 'ENCRYPTION_KEY_V2'
+  },
   tracing: {
     header: {
       doc: 'CDP tracing header name',
@@ -161,6 +244,25 @@ export const config = convict({
       format: String,
       default: 'spreadsheet-jobs',
       env: 'SPREADSHEET_PROCESSOR_S3_BUCKET'
+    },
+    s3Endpoint: {
+      doc: 'S3 endpoint. Leave unset in CDP so the AWS SDK uses the regional endpoint. Set to the Floci URL locally.',
+      format: String,
+      nullable: true,
+      default: isLocalEnvironment ? 'http://127.0.0.1:4566' : null,
+      env: 'S3_ENDPOINT'
+    },
+    forcePathStyle: {
+      doc: 'S3 client path-style addressing. Required for Floci.',
+      format: Boolean,
+      default: !isProduction,
+      env: 'AWS_S3_FORCE_PATH_STYLE'
+    },
+    checksumMode: {
+      doc: 'S3 client checksum mode',
+      format: ['ENABLED', 'DISABLED'],
+      default: 'ENABLED',
+      env: 'AWS_S3_CHECKSUM_MODE'
     }
   }
 })
