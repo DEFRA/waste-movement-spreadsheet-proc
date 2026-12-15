@@ -19,8 +19,10 @@ import {
   dispatchProcessJob,
   fetchS3Object,
   pollQueue,
+  processMessage,
   processSpreadsheetJob,
   receiveCount,
+  receiveMessage,
   startWorker
 } from '#/backgroundProcessor.js'
 
@@ -71,6 +73,30 @@ const logger = {
 }
 
 const queueUrl = 'http://127.0.0.1:4566/000000000000/spreadsheet-jobs'
+
+/*
+ * A stand-in queue: a receive returns `messages`, and the client records every
+ * command it is sent and every receipt handle it is asked to delete. `fail`
+ * makes every command throw that error.
+ */
+const fakeQueue = ({ messages = [], fail } = {}) => {
+  const sent = []
+  const deleted = []
+  const client = {
+    send: async (command) => {
+      sent.push(command)
+      if (fail) {
+        throw fail
+      }
+      if (command instanceof ReceiveMessageCommand) {
+        return { Messages: messages }
+      }
+      deleted.push(command.input.ReceiptHandle)
+      return {}
+    }
+  }
+  return { client, url: queueUrl, sent, deleted }
+}
 
 const memoryDb = () => {
   const docs = []
@@ -144,22 +170,35 @@ describe('spreadsheet job worker', () => {
     expect(typeof client.send).toBe('function')
   })
 
-  test('deleteMessage deletes the receipt handle', async () => {
-    let sent
+  test('receiveMessage asks for one message with its receive count', async () => {
+    const smoke = message({ smoke: true })
+    const queue = fakeQueue({ messages: [smoke] })
 
-    await deleteMessage(
-      {
-        send: async (command) => {
-          sent = command
-        }
-      },
-      queueUrl,
-      'handle-1',
-      logger
-    )
+    await expect(receiveMessage(queue)).resolves.toBe(smoke)
 
-    expect(sent).toBeInstanceOf(DeleteMessageCommand)
-    expect(sent.input).toEqual({
+    const [command] = queue.sent
+    expect(command).toBeInstanceOf(ReceiveMessageCommand)
+    expect(command.input).toMatchObject({
+      QueueUrl: queueUrl,
+      MaxNumberOfMessages: 1,
+      WaitTimeSeconds: 20,
+      VisibilityTimeout: 600,
+      MessageSystemAttributeNames: ['ApproximateReceiveCount']
+    })
+  })
+
+  test('receiveMessage returns undefined when the queue is empty', async () => {
+    await expect(receiveMessage(fakeQueue())).resolves.toBeUndefined()
+  })
+
+  test('deleteMessage deletes the message by its receipt handle', async () => {
+    const queue = fakeQueue()
+
+    await deleteMessage(queue, message(job()), logger)
+
+    const [command] = queue.sent
+    expect(command).toBeInstanceOf(DeleteMessageCommand)
+    expect(command.input).toEqual({
       QueueUrl: queueUrl,
       ReceiptHandle: 'handle-1'
     })
@@ -169,17 +208,10 @@ describe('spreadsheet job worker', () => {
   })
 
   test('deleteMessage logs a delete failure and does not throw', async () => {
+    const queue = fakeQueue({ fail: new Error('denied') })
+
     await expect(
-      deleteMessage(
-        {
-          send: async () => {
-            throw new Error('denied')
-          }
-        },
-        queueUrl,
-        'handle-1',
-        logger
-      )
+      deleteMessage(queue, message(job()), logger)
     ).resolves.toBeUndefined()
 
     expect(logger.error).toHaveBeenCalledWith(
@@ -187,33 +219,30 @@ describe('spreadsheet job worker', () => {
     )
   })
 
+  test('processMessage deletes the message after the action succeeds, logging with its logger', async () => {
+    const queue = fakeQueue()
+    const action = vi.fn(async () => ({ logger }))
+
+    await processMessage({ queue, message: message(job()), action })
+
+    expect(action).toHaveBeenCalledWith(message(job()))
+    expect(queue.deleted).toEqual(['handle-1'])
+    expect(logger.info).toHaveBeenCalledWith(
+      'Message deleted from queue with handle handle-1'
+    )
+  })
+
   test('pollQueue deletes a message that is not a spreadsheet job', async () => {
-    const deleted = []
+    const queue = fakeQueue({ messages: [message({ smoke: true })] })
 
     await pollQueue({
-      sqsClient: {
-        send: async (command) => {
-          if (command instanceof ReceiveMessageCommand) {
-            expect(command.input).toMatchObject({
-              QueueUrl: queueUrl,
-              MaxNumberOfMessages: 1,
-              WaitTimeSeconds: 20,
-              VisibilityTimeout: 600,
-              MessageSystemAttributeNames: ['ApproximateReceiveCount']
-            })
-            return { Messages: [message({ smoke: true })] }
-          }
-          deleted.push(command.input.ReceiptHandle)
-          return {}
-        }
-      },
-      queueUrl,
+      queue,
       action: dispatchProcessJob({ send: vi.fn() }, memoryDb()),
       logger
     })
 
     expect(logger.info).toHaveBeenCalledWith('Received 1 message(s)')
-    expect(deleted).toEqual(['handle-1'])
+    expect(queue.deleted).toEqual(['handle-1'])
     expect(downloadAndParseSpreadsheetInSandbox).not.toHaveBeenCalled()
   })
 
@@ -228,31 +257,21 @@ describe('spreadsheet job worker', () => {
   })
 
   test('pollQueue does not delete when the queue is empty', async () => {
-    const send = vi.fn(async () => ({ Messages: [] }))
+    const queue = fakeQueue()
+    const action = vi.fn()
 
-    await pollQueue({
-      sqsClient: { send },
-      queueUrl,
-      action: vi.fn(),
-      logger
-    })
+    await pollQueue({ queue, action, logger })
 
-    expect(send).toHaveBeenCalledOnce()
+    expect(queue.sent).toHaveLength(1)
+    expect(action).not.toHaveBeenCalled()
     expect(logger.debug).toHaveBeenCalledWith('No messages in queue')
   })
 
   test('pollQueue logs a receive failure and does not throw', async () => {
+    const queue = fakeQueue({ fail: new Error('unavailable') })
+
     await expect(
-      pollQueue({
-        sqsClient: {
-          send: async () => {
-            throw new Error('unavailable')
-          }
-        },
-        queueUrl,
-        action: vi.fn(),
-        logger
-      })
+      pollQueue({ queue, action: vi.fn(), logger })
     ).resolves.toBeUndefined()
 
     expect(logger.error).toHaveBeenCalledWith(
@@ -261,49 +280,31 @@ describe('spreadsheet job worker', () => {
   })
 
   test('pollQueue keeps the message when the job throws TransientApiError', async () => {
-    const deleted = []
+    const queue = fakeQueue({ messages: [message(job())] })
 
     await pollQueue({
-      sqsClient: {
-        send: async (command) => {
-          if (command instanceof ReceiveMessageCommand) {
-            return { Messages: [message(job())] }
-          }
-          deleted.push(command.input.ReceiptHandle)
-          return {}
-        }
-      },
-      queueUrl,
+      queue,
       action: async () => {
         throw new TransientApiError('Service Unavailable', { statusCode: 503 })
       },
       logger
     })
 
-    expect(deleted).toEqual([])
+    expect(queue.deleted).toEqual([])
   })
 
   test('pollQueue deletes the message when the job throws PermanentApiError', async () => {
-    const deleted = []
+    const queue = fakeQueue({ messages: [message(job())] })
 
     await pollQueue({
-      sqsClient: {
-        send: async (command) => {
-          if (command instanceof ReceiveMessageCommand) {
-            return { Messages: [message(job())] }
-          }
-          deleted.push(command.input.ReceiptHandle)
-          return {}
-        }
-      },
-      queueUrl,
+      queue,
       action: async () => {
         throw new PermanentApiError('Bad Request', { statusCode: 400 })
       },
       logger
     })
 
-    expect(deleted).toEqual(['handle-1'])
+    expect(queue.deleted).toEqual(['handle-1'])
   })
 
   test('a hasError message sends the failed email and does not parse', async () => {
@@ -440,7 +441,9 @@ describe('spreadsheet job worker', () => {
 
   test('a transient bulk error leaves the message to be retried', async () => {
     const db = memoryDb()
-    const deleted = []
+    const queue = fakeQueue({
+      messages: [message(job({ uploadId: 'upload-transient' }))]
+    })
     downloadAndParseSpreadsheetInSandbox.mockResolvedValue({
       hasErrors: false,
       movements: [{}],
@@ -452,23 +455,12 @@ describe('spreadsheet job worker', () => {
     )
 
     await pollQueue({
-      sqsClient: {
-        send: async (command) => {
-          if (command instanceof ReceiveMessageCommand) {
-            return {
-              Messages: [message(job({ uploadId: 'upload-transient' }))]
-            }
-          }
-          deleted.push(command.input.ReceiptHandle)
-          return {}
-        }
-      },
-      queueUrl,
+      queue,
       action: dispatchProcessJob({ send: async () => {} }, db),
       logger
     })
 
-    expect(deleted).toEqual([])
+    expect(queue.deleted).toEqual([])
     expect(sendEmail.sendFailed).not.toHaveBeenCalled()
     expect(statuses(db)).toContain('submitting')
     expect(statuses(db)).not.toContain('succeeded')
@@ -497,7 +489,9 @@ describe('spreadsheet job worker', () => {
 
   test('a permanent bulk failure sends the failed email and deletes the message', async () => {
     const db = memoryDb()
-    const deleted = []
+    const queue = fakeQueue({
+      messages: [message(job({ uploadId: 'upload-api-failed' }))]
+    })
     downloadAndParseSpreadsheetInSandbox.mockResolvedValue({
       hasErrors: false,
       movements: [{}],
@@ -507,24 +501,13 @@ describe('spreadsheet job worker', () => {
     bulkImport.mockResolvedValue({ failed: true })
 
     await pollQueue({
-      sqsClient: {
-        send: async (command) => {
-          if (command instanceof ReceiveMessageCommand) {
-            return {
-              Messages: [message(job({ uploadId: 'upload-api-failed' }))]
-            }
-          }
-          deleted.push(command.input.ReceiptHandle)
-          return {}
-        }
-      },
-      queueUrl,
+      queue,
       action: dispatchProcessJob({ send: async () => {} }, db),
       logger
     })
 
     expect(sendEmail.sendFailed).toHaveBeenCalled()
-    expect(deleted).toEqual(['handle-1'])
+    expect(queue.deleted).toEqual(['handle-1'])
     expect(statuses(db).at(-1)).toBe('failed')
   })
 
@@ -592,8 +575,8 @@ describe('spreadsheet job worker', () => {
     let running = true
 
     await startWorker({
-      poll: async ({ queueUrl: url }) => {
-        polled.push(url)
+      poll: async ({ queue }) => {
+        polled.push(queue.url)
         running = false
       },
       pause: async () => {},

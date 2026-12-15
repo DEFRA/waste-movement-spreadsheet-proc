@@ -47,20 +47,57 @@ export const fetchS3Object = async (s3Client, Bucket, Key) => {
   return Buffer.concat(chunks)
 }
 
-export const deleteMessage = async (
-  client,
-  queueUrl,
-  receiptHandle,
-  logger
-) => {
+/*
+ * How many times SQS has delivered this message. Treated as 1 when missing, e.g. a manually-created message in a test.
+ * As the name indicates, there is a chance this number is not quite correct, caveat ingeniare.
+ */
+export const receiveCount = (message) =>
+  Number(message.Attributes?.ApproximateReceiveCount ?? 1)
+
+/**
+ * Defines the SQS queue for spreadsheet jobs, built once.
+ * @typedef {object} Queue
+ * @property {SQSClient} client
+ * @property {string} url - The queue URL
+ */
+
+/**
+ * @typedef {import('@aws-sdk/client-sqs').Message} Message
+ */
+
+/**
+ * @param {Queue} queue
+ * @returns {Promise<Message | undefined>} The next message, or undefined when the queue is empty.
+ */
+export const receiveMessage = async (queue) => {
+  const { Messages = [] } = await queue.client.send(
+    new ReceiveMessageCommand({
+      QueueUrl: queue.url,
+      MaxNumberOfMessages: 1,
+      WaitTimeSeconds: 20,
+      VisibilityTimeout: 600,
+      MessageSystemAttributeNames: ['ApproximateReceiveCount']
+    })
+  )
+  return Messages[0]
+}
+
+/**
+ * @param {Queue} queue
+ * @param {Message} message
+ * @param {object} logger
+ */
+export const deleteMessage = async (queue, message, logger) => {
   try {
-    await client.send(
+    await queue.client.send(
       new DeleteMessageCommand({
-        QueueUrl: queueUrl,
-        ReceiptHandle: receiptHandle
+        QueueUrl: queue.url,
+        ReceiptHandle: message.ReceiptHandle
       })
     )
-    logger.info(`Message deleted from queue with handle ${receiptHandle}`)
+    logger.info(
+      `Message deleted from queue with handle ${message.ReceiptHandle}`
+    )
   } catch (error) {
     logger.error(`Error deleting message: ${error}`)
   }
@@ -82,59 +119,44 @@ export const dispatchProcessJob = (s3Client, db) => async (message) => {
   return { logger: defaultLogger }
 }
 
-const processMessage = async (message, sqsClient, action, queueUrl) => {
-  let shouldDelete = false
-  let logger = defaultLogger
+/**
+ * Process one message, then delete it from the queue if the action succeeds or
+ * throws PermanentApiError, or leave it for SQS to redeliver if it throws anything
+ * else, e.g. waste-movement-backend is unavailable. In an unhandled crash, the
+ * message will simply become visible again after SQS times out.
+ *
+ * @param {object} options
+ * @param {Queue} options.queue
+ * @param {Message} options.message
+ * @param {(message: Message) => Promise<{ logger?: object } | undefined>} options.action
+ */
+export const processMessage = async ({ queue, message, action }) => {
   try {
     const result = await action(message)
-    logger = result?.logger || defaultLogger
-    shouldDelete = !result?.skipDeleteMessage
+    await deleteMessage(queue, message, result?.logger ?? defaultLogger)
   } catch (error) {
     defaultLogger.error(`Error processing message: ${error.stack}`)
     if (error instanceof PermanentApiError) {
-      shouldDelete = true
+      await deleteMessage(queue, message, defaultLogger)
     }
-  }
-
-  if (shouldDelete) {
-    await deleteMessage(sqsClient, queueUrl, message.ReceiptHandle, logger)
   }
 }
 
-/*
- * How many times SQS has delivered this message, including this receive.
- * Treated as 1 when missing, e.g. a manually-created message in a test.
- * Technically, this number is approximate, as the source indicates, caveat ingeniare.
+/**
+ * @param {object} options
+ * @param {Queue} options.queue
+ * @param {(message: Message) => Promise<{ logger?: object } | undefined>} options.action
+ * @param {object} [options.logger]
  */
-export const receiveCount = (message) =>
-  Number(message.Attributes?.ApproximateReceiveCount ?? 1)
-
-export const pollQueue = async ({
-  sqsClient,
-  queueUrl,
-  QueueUrl,
-  action,
-  logger = defaultLogger
-}) => {
-  const url = queueUrl ?? QueueUrl
+export const pollQueue = async ({ queue, action, logger = defaultLogger }) => {
   try {
-    const data = await sqsClient.send(
-      new ReceiveMessageCommand({
-        QueueUrl: url,
-        MaxNumberOfMessages: 1,
-        WaitTimeSeconds: 20,
-        VisibilityTimeout: 600,
-        MessageSystemAttributeNames: ['ApproximateReceiveCount']
-      })
-    )
-
-    if (!data.Messages || data.Messages.length === 0) {
+    const message = await receiveMessage(queue)
+    if (!message) {
       logger.debug('No messages in queue')
       return
     }
-
-    logger.info(`Received ${data.Messages.length} message(s)`)
-    await processMessage(data.Messages[0], sqsClient, action, url)
+    logger.info('Received 1 message(s)')
+    await processMessage({ queue, message, action })
   } catch (error) {
     logger.error(`Error polling queue: ${error}`)
   }
@@ -149,18 +171,17 @@ export const startWorker = async ({
   db
 } = {}) => {
   defaultLogger.info('Worker started. Polling for jobs...')
-  const queueUrl = config.get('aws.sqsQueueUrl')
-  const sqsClient = constructSqsClient()
+  /** @type {Queue} */
+  const queue = {
+    client: constructSqsClient(),
+    url: config.get('aws.sqsQueueUrl')
+  }
   const s3Client = constructS3Client()
 
   // Sequential poll. The next receive waits until this one finishes.
   // prettier-ignore
   while (shouldContinue()) { // NOSONAR
-    await poll({ // NOSONAR
-      sqsClient,
-      queueUrl,
-      action: dispatchProcessJob(s3Client, db)
-    })
+    await poll({ queue, action: dispatchProcessJob(s3Client, db) }) // NOSONAR
     await pause(1000) // NOSONAR
   }
 }
