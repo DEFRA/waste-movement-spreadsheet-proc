@@ -5,7 +5,7 @@ const apiKey = config.get('notify.govNotifyKey')
 
 const email = 'someone@example.com'
 
-describe.skipIf(!apiKey)('Intergration tests when apiCode is set', () => {
+describe.skipIf(!apiKey)('Integration tests when apiCode is set', () => {
   let sendEmail
   const file = Buffer.from('{"test": "123"}', 'utf8')
 
