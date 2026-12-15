@@ -11,3 +11,5 @@ coverage
 .env
 .specstory/
 .cursorindexingignore
+test-resources/*.with-waste-tracking-ids.xlsx
+test-resources/*.with-api-errors.xlsx

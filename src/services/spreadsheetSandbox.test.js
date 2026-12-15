@@ -120,8 +120,9 @@ describe('downloadAndParseSpreadsheetInSandbox', () => {
     expect(args[1]).toContain('ulimit -f 102400') // 50MB disk cap
     expect(args[1]).toContain('--max-old-space-size=1024') // heap cap
     expect(args[1]).toContain('exec node')
-    expect(args[1]).toContain('"$6"') // all six positional args are forwarded to node
-    // positional args: $0='sh', $1=worker, $2=bucket, $3=key, $4=referenceNumber, $5=org, $6=uploadType
+    expect(args[1]).toContain('"$8"')
+    expect(args[10]).toBe('')
+    // positional args: $0='sh', $1=worker, $2=bucket, $3=key, $4=referenceNumber, $5=org, $6=uploadType, $7=traceId, $8=localFile
     expect(args[2]).toBe('sh')
     expect(args[3]).toMatch(/spreadsheetParseWorker\.js$/)
     expect(args[4]).toBe('bucket-x')

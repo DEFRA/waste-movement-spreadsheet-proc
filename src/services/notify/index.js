@@ -124,14 +124,21 @@ const send = async ({
       logger.info(`Attaching file`)
       personalisation.link_to_file = prepareUpload(file)
     }
-    const response = await wreck.post(`${govNotifyUrl}/v2/notifications/email`, {
-      json: 'strict',
-      headers: {
-        Authorization: 'Bearer ' + createGovukNotifyToken(parseGovNotifyKey())
-      },
-      payload: { email_address: email, template_id: template, personalisation },
-      agent
-    })
+    const response = await wreck.post(
+      `${govNotifyUrl}/v2/notifications/email`,
+      {
+        json: 'strict',
+        headers: {
+          Authorization: 'Bearer ' + createGovukNotifyToken(parseGovNotifyKey())
+        },
+        payload: {
+          email_address: email,
+          template_id: template,
+          personalisation
+        },
+        agent
+      }
+    )
     logger.info(`Email Sent`)
     return response
   } catch (err) {

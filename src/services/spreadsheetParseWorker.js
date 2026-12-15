@@ -7,6 +7,7 @@ argv[4] = reference number
 argv[5] = organisationId
 argv[6] = uploadType ('create' | 'update')
 argv[7] = traceId (for logging)
+argv[8] = optional local file path. Set only by tests; a queue message leaves this empty and the workbook is read from S3.
 
 The parse result is written to fd 3, which should be a pipe, so it doesn't run into log output or a stray output of any sort; logs will be on fd 1.
 
@@ -30,7 +31,8 @@ const [
   referenceNumber,
   organisationId,
   uploadType,
-  traceId
+  traceId,
+  localFile
 ] = process.argv
 
 const writeResult = (result) => {
@@ -69,8 +71,10 @@ const run = async () => {
   const logger = createLogger(traceId && traceId !== 'null' ? traceId : null)
   const s3Client = constructS3Client()
 
-  // download
-  const buffer = await fetchS3Object(s3Client, s3Bucket, s3Key)
+  // A local path is only passed by tests. Queue messages always come from S3.
+  const buffer = localFile
+    ? fs.readFileSync(localFile)
+    : await fetchS3Object(s3Client, s3Bucket, s3Key)
   logger.info(
     `ReferenceNumber: ${referenceNumber} -- Fetching bytes: ${buffer.length}`
   )
