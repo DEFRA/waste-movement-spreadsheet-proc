@@ -16,6 +16,7 @@ import {
 
 const defaultLogger = createLogger()
 
+
 // Must match dlq_max_receive_count for this queue in cdp-tenant-config.
 export const MAX_RECEIVES = 3
 
@@ -155,6 +156,13 @@ export const dispatchAbandonJob = (db) => async (message) =>
  *
  * On the last receive, abandon the message instead of running the action, and
  * release it rather than delete it, so it ends up on the dead-letter queue.
+ * 
+ * CAVEATS, or risks we accept: 
+ * - a failure to send the success email or delete the message can lead to 
+ * the message remaining on the queue, and eventually go to DLQ with a failure 
+ * email sent instead.
+ * - If the processor dies, the message still has its received count increased
+ * 
  *
  * @param {object} options
  * @param {Queue} options.queue
