@@ -177,8 +177,11 @@ const handleApiResponseMovements = async ({
   }
   const annotated = await workbookToByteArray(workbook, logger)
   await storeProcessedFile(s3Client, s3Bucket, s3Key, annotated)
-  const alreadyReceived = apiResponse.status === 'MOVEMENTS_NOT_CREATED'
-  if (!alreadyReceived) {
+  const idempotentOutcome = {
+    MOVEMENTS_NOT_CREATED: 'were not created (MOVEMENTS_NOT_CREATED)',
+    NO_MOVEMENTS_UPDATED: 'were not updated (NO_MOVEMENTS_UPDATED)'
+  }[apiResponse.status]
+  if (!idempotentOutcome) {
     logger.info(
       {
         organisationId,
@@ -187,9 +190,7 @@ const handleApiResponseMovements = async ({
       'GRAFANA_REPORT >> spreadsheet_submission_processed >> success'
     )
   }
-  const outcome = alreadyReceived
-    ? 'were not created (MOVEMENTS_NOT_CREATED)'
-    : 'created successfully'
+  const outcome = idempotentOutcome ?? 'created successfully'
   logger.info(
     `ReferenceNumber: ${referenceNumber} organisationId: ${organisationId} - ${movements.length} waste movement records ${outcome}`
   )

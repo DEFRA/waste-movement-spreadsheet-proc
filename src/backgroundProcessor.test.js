@@ -602,6 +602,39 @@ describe('spreadsheet job worker', () => {
     )
   })
 
+  test('a NO_MOVEMENTS_UPDATED response is logged as already updated', async () => {
+    const db = memoryDb()
+    jobLogger.info.mockClear()
+    downloadAndParseSpreadsheetInSandbox.mockResolvedValue({
+      hasErrors: false,
+      movements: [{ wasteTrackingId: 'WT1' }],
+      rowNumbers: {},
+      workbookBytes: Buffer.from('workbook')
+    })
+    bulkUpdate.mockResolvedValue({
+      status: 'NO_MOVEMENTS_UPDATED',
+      movements: [{}]
+    })
+
+    await processSpreadsheetJob(
+      { send: async () => {} },
+      job({ uploadType: 'update', uploadId: 'upload-idempotent-update' }),
+      db
+    )
+
+    expect(jobLogger.info).toHaveBeenCalledWith(
+      'ReferenceNumber: ref-1 organisationId: org-1 - 1 waste movement records were not updated (NO_MOVEMENTS_UPDATED)'
+    )
+    expect(jobLogger.info).not.toHaveBeenCalledWith(
+      expect.stringContaining('created successfully')
+    )
+    expect(jobLogger.info).not.toHaveBeenCalledWith(
+      { organisationId: 'org-1', referenceNumber: 'ref-1' },
+      'GRAFANA_REPORT >> spreadsheet_submission_processed >> success'
+    )
+    expect(statuses(db).at(-1)).toBe('succeeded')
+  })
+
   test('a Notify failure after submit leaves the upload succeeded', async () => {
     const db = memoryDb()
     downloadAndParseSpreadsheetInSandbox.mockResolvedValue({
