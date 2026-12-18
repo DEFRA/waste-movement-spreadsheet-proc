@@ -69,6 +69,17 @@ vi.mock('#/services/spreadsheetImport/worksheetMetadata.js', () => ({
   getWorksheetMeta: vi.fn(() => ({}))
 }))
 
+const jobLogger = vi.hoisted(() => ({
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  debug: vi.fn()
+}))
+
+vi.mock('#/common/helpers/logging/logger.js', () => ({
+  createLogger: () => jobLogger
+}))
+
 const logger = {
   info: vi.fn(),
   warn: vi.fn(),
@@ -557,6 +568,71 @@ describe('spreadsheet job worker', () => {
       'submitting',
       'succeeded'
     ])
+  })
+
+  test('a MOVEMENTS_NOT_CREATED response is logged as already received', async () => {
+    const db = memoryDb()
+    jobLogger.info.mockClear()
+    downloadAndParseSpreadsheetInSandbox.mockResolvedValue({
+      hasErrors: false,
+      movements: [{ yourUniqueReference: 'REF1' }],
+      rowNumbers: { REF1: 2 },
+      workbookBytes: Buffer.from('workbook')
+    })
+    bulkImport.mockResolvedValue({
+      status: 'MOVEMENTS_NOT_CREATED',
+      movements: [{ wasteTrackingId: 'WT1' }]
+    })
+
+    await processSpreadsheetJob(
+      { send: async () => {} },
+      job({ uploadId: 'upload-idempotent' }),
+      db
+    )
+
+    expect(jobLogger.info).toHaveBeenCalledWith(
+      'ReferenceNumber: ref-1 organisationId: org-1 - 1 waste movement records were not created (MOVEMENTS_NOT_CREATED)'
+    )
+    expect(jobLogger.info).not.toHaveBeenCalledWith(
+      expect.stringContaining('created successfully')
+    )
+    expect(jobLogger.info).not.toHaveBeenCalledWith(
+      { organisationId: 'org-1', referenceNumber: 'ref-1' },
+      'GRAFANA_REPORT >> spreadsheet_submission_processed >> success'
+    )
+  })
+
+  test('a NO_MOVEMENTS_UPDATED response is logged as already updated', async () => {
+    const db = memoryDb()
+    jobLogger.info.mockClear()
+    downloadAndParseSpreadsheetInSandbox.mockResolvedValue({
+      hasErrors: false,
+      movements: [{ wasteTrackingId: 'WT1' }],
+      rowNumbers: {},
+      workbookBytes: Buffer.from('workbook')
+    })
+    bulkUpdate.mockResolvedValue({
+      status: 'NO_MOVEMENTS_UPDATED',
+      movements: [{}]
+    })
+
+    await processSpreadsheetJob(
+      { send: async () => {} },
+      job({ uploadType: 'update', uploadId: 'upload-idempotent-update' }),
+      db
+    )
+
+    expect(jobLogger.info).toHaveBeenCalledWith(
+      'ReferenceNumber: ref-1 organisationId: org-1 - 1 waste movement records were not updated (NO_MOVEMENTS_UPDATED)'
+    )
+    expect(jobLogger.info).not.toHaveBeenCalledWith(
+      expect.stringContaining('created successfully')
+    )
+    expect(jobLogger.info).not.toHaveBeenCalledWith(
+      { organisationId: 'org-1', referenceNumber: 'ref-1' },
+      'GRAFANA_REPORT >> spreadsheet_submission_processed >> success'
+    )
+    expect(statuses(db).at(-1)).toBe('succeeded')
   })
 
   test('a Notify failure after submit leaves the upload succeeded', async () => {
