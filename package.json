@@ -22,6 +22,7 @@
     "setup:husky": "node -e \"try { (await import('husky')).default() } catch (e) { if (e.code !== 'ERR_MODULE_NOT_FOUND') throw e }\" --input-type module",
     "start": "NODE_ENV=production node . --env-file-if-exists=.env",
     "start:docker": "docker compose up --build",
+    "status:local": "node scripts/status-check.js",
     "stop:docker": "docker compose down",
     "test": "TZ=UTC vitest run --coverage",
     "test:watch": "TZ=UTC vitest"
