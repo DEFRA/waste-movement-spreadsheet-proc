@@ -23,12 +23,22 @@ export const saveUpload = async (db, upload) => {
 export const setUploadStatus = async (
   db,
   { uploadId, organisationId },
-  uploadStatus
+  uploadStatus,
+  extra = {}
 ) => {
   await db
     .collection(spreadsheetCollection)
     .updateOne(
       { uploadId, organisationId },
-      { $set: { uploadStatus, updatedAtTimstamp: new Date() } }
+      { $set: { uploadStatus, updatedAtTimstamp: new Date(), ...extra } }
     )
 }
+
+export const findUploadByReference = async (
+  db,
+  { organisationId, referenceNumber }
+) =>
+  db.collection(spreadsheetCollection).findOne({
+    organisationId,
+    referenceNumber
+  })

@@ -13,6 +13,7 @@ export const spreadsheetSchema = joi.object({
   // statusUrl: joi.string().required(),
   uploadId: joi.string(),
   uploadStatus: joi.string(),
+  attempt: joi.number().integer().min(1),
   encryptedEmail: joi.array().items(joi.string()),
   encryptedName: joi.array().items(joi.string()),
   updatedAtTimstamp: joi.date(),

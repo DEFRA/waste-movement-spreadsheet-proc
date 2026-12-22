@@ -16,7 +16,7 @@ import {
 
 const organisationIdOf = (message) => message.organisationId ?? message.orgId
 
-const uploadDocument = (message) => ({
+const uploadDocument = (message, attempt) => ({
   organisationId: organisationIdOf(message),
   referenceNumber: message.referenceNumber,
   uploadId: message.uploadId,
@@ -29,6 +29,7 @@ const uploadDocument = (message) => ({
   hasError: Boolean(message.hasError),
   traceId: message.traceId,
   uploadStatus: 'received',
+  attempt,
   updatedAtTimstamp: new Date()
 })
 
@@ -95,7 +96,12 @@ const processSpreadsheet = async (context) => {
   await finishApiResponse({ ...context, parsed, apiResponse, isUpdate })
 }
 
-export const processSpreadsheetJob = async (s3Client, message, db) => {
+export const processSpreadsheetJob = async (
+  s3Client,
+  message,
+  db,
+  attempt = 1
+) => {
   const {
     s3Bucket,
     s3Key,
@@ -112,7 +118,7 @@ export const processSpreadsheetJob = async (s3Client, message, db) => {
   const logger = createLogger(traceId)
   const submitted = { done: false }
   logger.info(`Message: ${JSON.stringify(message)}`)
-  await saveUpload(db, uploadDocument(message))
+  await saveUpload(db, uploadDocument(message, attempt))
   const emailReferenceNumber = referenceNumber ?? uploadId
 
   if (hasError) {
@@ -168,14 +174,15 @@ export const processSpreadsheetJob = async (s3Client, message, db) => {
 }
 
 // The last receive of a job: fail the upload and send the failed email, without parsing.
-export const abandonSpreadsheetJob = async (message, db) => {
+export const abandonSpreadsheetJob = async (message, db, attempt = 1) => {
   const logger = createLogger(message.traceId)
   await rejectExhaustedReceives(
     message,
     organisationIdOf(message),
     db,
     logger,
-    message.referenceNumber ?? message.uploadId
+    message.referenceNumber ?? message.uploadId,
+    attempt
   )
   return { logger }
 }

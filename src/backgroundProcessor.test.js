@@ -845,4 +845,81 @@ describe('spreadsheet job worker', () => {
 
     expect(polled).toEqual([config.get('aws.sqsQueueUrl')])
   })
+
+  test('the first dequeue stores attempt 1 when ApproximateReceiveCount is missing', async () => {
+    const db = memoryDb()
+    const queue = fakeQueue({ messages: [message(job({ hasError: true }))] })
+
+    await pollQueue({
+      queue,
+      action: dispatchProcessJob({ send: vi.fn() }, db),
+      abandon: dispatchAbandonJob(db),
+      logger
+    })
+
+    expect(db.docs).toEqual([
+      expect.objectContaining({
+        uploadId: 'upload-1',
+        organisationId: 'org-1',
+        attempt: 1
+      })
+    ])
+  })
+
+  test('a later receive stores the new receive count as attempt', async () => {
+    const db = memoryDb()
+    const queue = fakeQueue({
+      messages: [
+        {
+          ...message(job({ hasError: true })),
+          Attributes: { ApproximateReceiveCount: '2' }
+        }
+      ]
+    })
+
+    await pollQueue({
+      queue,
+      action: dispatchProcessJob({ send: vi.fn() }, db),
+      abandon: dispatchAbandonJob(db),
+      logger
+    })
+
+    expect(db.docs).toEqual([
+      expect.objectContaining({
+        uploadId: 'upload-1',
+        organisationId: 'org-1',
+        attempt: 2
+      })
+    ])
+  })
+
+  test('the last receive stores attempt 3 and still does not parse', async () => {
+    const db = memoryDb()
+    db.docs.push({
+      uploadId: 'upload-exhausted',
+      organisationId: 'org-1',
+      uploadStatus: 'parsing',
+      attempt: 2
+    })
+    const queue = fakeQueue({
+      messages: [lastReceive(job({ uploadId: 'upload-exhausted' }))]
+    })
+
+    await pollQueue({
+      queue,
+      action: dispatchProcessJob({ send: vi.fn() }, db),
+      abandon: dispatchAbandonJob(db),
+      logger
+    })
+
+    expect(downloadAndParseSpreadsheetInSandbox).not.toHaveBeenCalled()
+    expect(db.docs).toEqual([
+      expect.objectContaining({
+        uploadId: 'upload-exhausted',
+        organisationId: 'org-1',
+        uploadStatus: 'failed',
+        attempt: 3
+      })
+    ])
+  })
 })

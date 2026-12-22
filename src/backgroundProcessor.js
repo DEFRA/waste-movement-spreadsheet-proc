@@ -141,11 +141,16 @@ export const dispatchProcessJob = (s3Client, db) => async (message) => {
   defaultLogger.debug(
     `Received message ReceiptHandle: ${message.ReceiptHandle} message: ${message.Body}`
   )
-  return processSpreadsheetJob(s3Client, JSON.parse(message.Body), db)
+  return processSpreadsheetJob(
+    s3Client,
+    JSON.parse(message.Body),
+    db,
+    receiveCount(message)
+  )
 }
 
 export const dispatchAbandonJob = (db) => async (message) =>
-  abandonSpreadsheetJob(JSON.parse(message.Body), db)
+  abandonSpreadsheetJob(JSON.parse(message.Body), db, receiveCount(message))
 
 /**
  * Process one message, then delete it from the queue if the action succeeds or
