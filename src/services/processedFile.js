@@ -1,9 +1,11 @@
 import { HeadObjectCommand } from '@aws-sdk/client-s3'
 
+import { HTTP_NOT_FOUND } from '#/services/httpStatusCodes.js'
+
 const isMissingObject = (error) =>
   error.name === 'NotFound' ||
   error.name === 'NoSuchKey' ||
-  error.$metadata?.httpStatusCode === 404
+  error.$metadata?.httpStatusCode === HTTP_NOT_FOUND
 
 export const processedObjectKey = (s3Key) => `${s3Key}-processed`
 
