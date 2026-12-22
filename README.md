@@ -86,7 +86,7 @@ npm run status:local
 
 The script uses organisation `0e21c477-8853-4589-990c-aa782b7431ee`, which is the local waste-movement-backend organisation in [compose.yml](./compose.yml), and `x-auth-token: local-dev-key`. Each run uses a new `referenceNumber`. `GOV_NOTIFY_KEY` is not required for this check: a successful submit is stored as `succeeded` before the email is sent.
 
-A finished response looks like `{ "status": "succeeded", "attempt": 1, "filename": "valid-spreadsheet.xlsx", "processedFileAvailable": true, "downloadPath": "/organisations/{orgId}/uploads/{referenceNumber}/file" }`. This service does not stream that file yet.
+A finished response looks like `{ "status": "succeeded", "attempt": 1, "filename": "valid-spreadsheet.xlsx", "processedFileAvailable": true, "downloadPath": "/organisations/{orgId}/uploads/{referenceNumber}/file" }`. After `succeeded`, the script follows `downloadPath`, writes the workbook to a temp file, checks that the download is a non-empty xlsx, and deletes that file.
 
 ### Run the process on the host
 
@@ -111,11 +111,12 @@ npm start
 
 ## API endpoints
 
-| Endpoint                                               | Description                                                                                                                                                 |
-| :----------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /health`                                          | Health check. Unauthenticated so CDP health checks succeed.                                                                                                 |
-| `GET /auth-check`                                      | Returns `{ message: 'success' }` when `x-auth-token` or `Authorization: Basic` is valid.                                                                    |
-| `GET /organisations/{orgId}/uploads/{referenceNumber}` | Returns `{ status, attempt, filename, processedFileAvailable }` for that organisation. Adds `downloadPath` when `{s3Key}-processed` exists. 404 if unknown. |
+| Endpoint                                                    | Description                                                                                                                                                 |
+| :---------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /health`                                               | Health check. Unauthenticated so CDP health checks succeed.                                                                                                 |
+| `GET /auth-check`                                           | Returns `{ message: 'success' }` when `x-auth-token` or `Authorization: Basic` is valid.                                                                    |
+| `GET /organisations/{orgId}/uploads/{referenceNumber}`      | Returns `{ status, attempt, filename, processedFileAvailable }` for that organisation. Adds `downloadPath` when `{s3Key}-processed` exists. 404 if unknown. |
+| `GET /organisations/{orgId}/uploads/{referenceNumber}/file` | Streams the `{s3Key}-processed` workbook. 404 if the reference is unknown, belongs to another organisation, or the processed file does not exist.           |
 
 ## Development helpers
 

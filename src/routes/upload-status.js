@@ -2,7 +2,7 @@ import Boom from '@hapi/boom'
 
 import { apiKeyAuthStrategy } from '#/plugins/auth.js'
 import { findUploadByReference } from '#/repositories/spreadsheet.js'
-import { constructS3Client } from '#/backgroundProcessor.js'
+import { constructS3Client } from '#/services/s3Client.js'
 import { processedFileExists } from '#/services/processedFile.js'
 
 const downloadPath = (orgId, referenceNumber) =>

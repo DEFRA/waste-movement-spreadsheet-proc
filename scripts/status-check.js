@@ -1,5 +1,8 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { unlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
@@ -118,6 +121,41 @@ const sendJob = async ({ referenceNumber, s3Key }) => {
   ])
 }
 
+const downloadProcessedFile = async (downloadPath, referenceNumber) => {
+  if (!downloadPath) {
+    throw new Error('Status response did not include downloadPath')
+  }
+
+  const response = await fetch(`${baseUrl}${downloadPath}`, {
+    headers: { 'x-auth-token': authToken }
+  })
+  const body = Buffer.from(await response.arrayBuffer())
+  const downloadFile = join(tmpdir(), `${referenceNumber}-processed.xlsx`)
+
+  try {
+    await writeFile(downloadFile, body)
+    console.log(
+      `${stamp()} GET ${downloadPath} ${response.status} ${body.length} bytes -> ${downloadFile}`
+    )
+
+    if (response.status !== 200) {
+      throw new Error(`Download returned ${response.status}`)
+    }
+    if (body.length === 0) {
+      throw new Error('Downloaded file is empty')
+    }
+    if (body.subarray(0, 2).toString() !== 'PK') {
+      throw new Error('Downloaded file is not an xlsx workbook')
+    }
+  } finally {
+    await unlink(downloadFile).catch((error) => {
+      if (error.code !== 'ENOENT') {
+        throw error
+      }
+    })
+  }
+}
+
 const pollStatus = async (referenceNumber) => {
   const deadline = Date.now() + timeoutMs
   const path = `/organisations/${orgId}/uploads/${referenceNumber}`
@@ -159,4 +197,7 @@ const result = await resultPromise
 console.log(`Final status: ${result.status}`)
 if (result.status !== 'succeeded') {
   process.exitCode = 1
+} else {
+  await downloadProcessedFile(result.downloadPath, referenceNumber)
+  console.log('Downloaded processed file')
 }

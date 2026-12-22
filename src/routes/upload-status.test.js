@@ -3,13 +3,9 @@ import { HeadObjectCommand } from '@aws-sdk/client-s3'
 const token = 'mytesttoken'
 const s3Send = vi.fn()
 
-vi.mock('#/backgroundProcessor.js', async (importOriginal) => {
-  const actual = await importOriginal()
-  return {
-    ...actual,
-    constructS3Client: () => ({ send: s3Send })
-  }
-})
+vi.mock('#/services/s3Client.js', () => ({
+  constructS3Client: () => ({ send: s3Send })
+}))
 
 const missingProcessedFile = () => {
   const error = new Error('NotFound')
