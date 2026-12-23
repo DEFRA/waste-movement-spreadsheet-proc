@@ -379,7 +379,8 @@ export const rejectExhaustedReceives = async (
   organisationId,
   db,
   logger,
-  emailReferenceNumber
+  emailReferenceNumber,
+  attempt
 ) => {
   const { uploadId, referenceNumber, encryptedEmail, encryptedName, filename } =
     message
@@ -392,7 +393,7 @@ export const rejectExhaustedReceives = async (
     },
     'GRAFANA_REPORT >> spreadsheet_submission_processed >> rejected >> Too many receives'
   )
-  await setUploadStatus(db, { uploadId, organisationId }, 'failed')
+  await setUploadStatus(db, { uploadId, organisationId }, 'failed', { attempt })
   const { email, name } = recipient(encryptedEmail, encryptedName)
   await sendEmail.sendFailed({
     email,

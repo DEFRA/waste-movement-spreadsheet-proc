@@ -1,4 +1,4 @@
-import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { GetObjectCommand } from '@aws-sdk/client-s3'
 import {
   ChangeMessageVisibilityCommand,
   DeleteMessageCommand,
@@ -9,6 +9,7 @@ import {
 import { config } from '#/config.js'
 import { createLogger } from '#/common/helpers/logging/logger.js'
 import { PermanentApiError } from '#/common/helpers/exceptions.js'
+import { constructS3Client } from '#/services/s3Client.js'
 import {
   abandonSpreadsheetJob,
   processSpreadsheetJob
@@ -18,17 +19,6 @@ const defaultLogger = createLogger()
 
 // Must match dlq_max_receive_count for this queue in cdp-tenant-config.
 export const MAX_RECEIVES = 3
-
-const s3ClientOptions = () => {
-  const endpoint = config.get('aws.s3Endpoint')
-  return {
-    region: config.get('aws.region'),
-    forcePathStyle: config.get('aws.forcePathStyle'),
-    ...(endpoint ? { endpoint } : {})
-  }
-}
-
-export const constructS3Client = () => new S3Client(s3ClientOptions())
 
 export const constructSqsClient = () => {
   const endpoint = config.get('aws.sqsEndpoint')
@@ -141,11 +131,16 @@ export const dispatchProcessJob = (s3Client, db) => async (message) => {
   defaultLogger.debug(
     `Received message ReceiptHandle: ${message.ReceiptHandle} message: ${message.Body}`
   )
-  return processSpreadsheetJob(s3Client, JSON.parse(message.Body), db)
+  return processSpreadsheetJob(
+    s3Client,
+    JSON.parse(message.Body),
+    db,
+    receiveCount(message)
+  )
 }
 
 export const dispatchAbandonJob = (db) => async (message) =>
-  abandonSpreadsheetJob(JSON.parse(message.Body), db)
+  abandonSpreadsheetJob(JSON.parse(message.Body), db, receiveCount(message))
 
 /**
  * Process one message, then delete it from the queue if the action succeeds or

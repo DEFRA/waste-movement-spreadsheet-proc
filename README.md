@@ -6,6 +6,7 @@ Hapi API and SQS worker in one process. The worker long-polls the spreadsheet jo
 - [Run it locally](#run-it-locally)
   - [Check it](#check-it)
   - [Put a message on the queue](#put-a-message-on-the-queue)
+  - [Poll upload status](#poll-upload-status)
   - [Run the process on the host](#run-the-process-on-the-host)
 - [Tests and production mode](#tests-and-production-mode)
 - [API endpoints](#api-endpoints)
@@ -74,6 +75,19 @@ Use `uploadType` `update` and a different `s3Key` for the update. A message with
 
 The service log should show `GRAFANA_REPORT >> spreadsheet_submission_processed` and then `Message deleted from queue`. The upload row in the `spreadsheets` collection ends as `succeeded` or `failed`. The processed workbook is `s3://spreadsheet-jobs/<s3Key>-processed`.
 
+### Poll upload status
+
+With the stack already running from [Run it locally](#run-it-locally), this script runs three create jobs: `test-resources/valid-spreadsheet.xlsx` succeeds, `test-resources/example-spreadsheet.xlsx` fails parsing, and `test-resources/example-spreadsheet-3.xlsx` parses and then fails submission. Each case starts polling the status endpoint before the message is queued, so a 404 can appear before the stored statuses. A one-row workbook often finishes in a few seconds, so send the message only after the poll loop is running.
+
+```bash
+nvm use
+npm run status:local
+```
+
+The script uses organisation `0e21c477-8853-4589-990c-aa782b7431ee`, which is the local waste-movement-backend organisation in [compose.yml](./compose.yml), and `x-auth-token: local-dev-key`. Each run uses a new `referenceNumber`. `GOV_NOTIFY_KEY` is not required for this check: a successful submit is stored as `succeeded` before the email is sent.
+
+A finished success response looks like `{ "status": "succeeded", "attempt": 1, "filename": "valid-spreadsheet.xlsx", "processedFileAvailable": true, "downloadPath": "/organisations/{orgId}/uploads/{referenceNumber}/file" }`. The parse-failure workbook fails local validation and must reach `failed` without `submitting`. The submission-failure workbook passes local validation and must still reach `failed` after the bulk API rejects it. The processor writes `failed` before `{s3Key}-processed`, so the script keeps polling until `processedFileAvailable` is true. After that, it follows `downloadPath`, writes the workbook to a temp file, checks that the download is a non-empty xlsx, and deletes that file.
+
 ### Run the process on the host
 
 Use this when you want the Node process on the host. Start Floci and MongoDB, then the watcher:
@@ -97,10 +111,12 @@ npm start
 
 ## API endpoints
 
-| Endpoint          | Description                                                                              |
-| :---------------- | :--------------------------------------------------------------------------------------- |
-| `GET /health`     | Health check. Unauthenticated so CDP health checks succeed.                              |
-| `GET /auth-check` | Returns `{ message: 'success' }` when `x-auth-token` or `Authorization: Basic` is valid. |
+| Endpoint                                                    | Description                                                                                                                                                 |
+| :---------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /health`                                               | Health check. Unauthenticated so CDP health checks succeed.                                                                                                 |
+| `GET /auth-check`                                           | Returns `{ message: 'success' }` when `x-auth-token` or `Authorization: Basic` is valid.                                                                    |
+| `GET /organisations/{orgId}/uploads/{referenceNumber}`      | Returns `{ status, attempt, filename, processedFileAvailable }` for that organisation. Adds `downloadPath` when `{s3Key}-processed` exists. 404 if unknown. |
+| `GET /organisations/{orgId}/uploads/{referenceNumber}/file` | Streams the `{s3Key}-processed` workbook. 404 if the reference is unknown, belongs to another organisation, or the processed file does not exist.           |
 
 ## Development helpers
 
