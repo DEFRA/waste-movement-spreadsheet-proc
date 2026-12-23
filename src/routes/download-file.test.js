@@ -81,7 +81,7 @@ describe('GET /organisations/{orgId}/uploads/{referenceNumber}/file', () => {
     expect(response.statusCode).toBe(200)
     expect(response.headers['content-type']).toBe(xlsxContentType)
     expect(response.headers['content-disposition']).toBe(
-      'attachment; filename="create.xlsx"'
+      'attachment; filename=create.xlsx'
     )
     expect(response.rawPayload).toEqual(processedBytes)
     expect(s3Send).toHaveBeenCalledWith(expect.any(GetObjectCommand))
@@ -89,6 +89,18 @@ describe('GET /organisations/{orgId}/uploads/{referenceNumber}/file', () => {
       Bucket: 'spreadsheet-jobs',
       Key: 'uploads/create.xlsx-processed'
     })
+  })
+
+  test('escapes a double quote in the download filename', async () => {
+    await insertUpload({ filename: 'quote"file.xlsx' })
+    mockProcessedFile()
+
+    const response = await getFile('/organisations/org-1/uploads/ref-1/file')
+
+    expect(response.statusCode).toBe(200)
+    expect(response.headers['content-disposition']).toBe(
+      'attachment; filename="quote\\"file.xlsx"'
+    )
   })
 
   test('streams the processed workbook for a failed upload', async () => {

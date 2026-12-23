@@ -1,4 +1,5 @@
 import Boom from '@hapi/boom'
+import { create as createContentDisposition } from 'content-disposition'
 
 import { apiKeyAuthStrategy } from '#/plugins/auth.js'
 import { findUploadByReference } from '#/repositories/spreadsheet.js'
@@ -34,9 +35,6 @@ export const downloadFile = {
     return h
       .response(processedFile.Body)
       .type(xlsxContentType)
-      .header(
-        'Content-Disposition',
-        `attachment; filename="${upload.filename}"`
-      )
+      .header('Content-Disposition', createContentDisposition(upload.filename))
   }
 }

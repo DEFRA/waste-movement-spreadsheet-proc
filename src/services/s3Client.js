@@ -11,4 +11,9 @@ const s3ClientOptions = () => {
   }
 }
 
-export const constructS3Client = () => new S3Client(s3ClientOptions())
+let s3Client
+
+export const constructS3Client = () => {
+  s3Client ??= new S3Client(s3ClientOptions())
+  return s3Client
+}
